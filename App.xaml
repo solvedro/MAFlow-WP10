@@ -1,0 +1,17 @@
+<Application
+    x:Class="MAFlow.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    RequestedTheme="Dark">
+    <Application.Resources>
+        <!-- The one accent. App.SetAccent recolours these instances at runtime, so every
+             StaticResource user and the stock sliders, toggles and check boxes follow it. -->
+        <SolidColorBrush x:Key="AccentBrush" Color="#59BFFF"/>
+        <SolidColorBrush x:Key="SystemControlHighlightAccentBrush" Color="#59BFFF"/>
+        <SolidColorBrush x:Key="SystemControlForegroundAccentBrush" Color="#59BFFF"/>
+        <!-- Selected and hovered rows in stock lists and dropdowns: the accent, dimmed. -->
+        <SolidColorBrush x:Key="SystemControlHighlightListAccentLowBrush" Color="#59BFFF" Opacity="0.35"/>
+        <SolidColorBrush x:Key="SystemControlHighlightListAccentMediumBrush" Color="#59BFFF" Opacity="0.5"/>
+        <SolidColorBrush x:Key="SystemControlHighlightListAccentHighBrush" Color="#59BFFF" Opacity="0.65"/>
+    </Application.Resources>
+</Application>

@@ -1,0 +1,37 @@
+﻿<UserControl
+    x:Class="MAFlow.Views.QrScannerOverlay"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <Grid Background="#000000">
+        <CaptureElement x:Name="PreviewControl" Stretch="UniformToFill" Tapped="PreviewControl_Tapped"/>
+
+        <!-- Viewfinder Guide Overlay -->
+        <Grid IsHitTestVisible="False">
+            <Border Width="240" Height="240" BorderBrush="#F2F2F2" BorderThickness="2"
+                    HorizontalAlignment="Center" VerticalAlignment="Center" Background="#11000000"/>
+        </Grid>
+
+        <!-- Top Controls -->
+        <Grid VerticalAlignment="Top" Background="#AA000000" Padding="16,12">
+            <TextBlock Text="Scan WireGuard QR code" FontSize="18" FontWeight="SemiBold" Foreground="#F2F2F2" VerticalAlignment="Center"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="BtnTorch" Click="Torch_Click" Background="#1F1F1F" BorderThickness="0" Padding="12,8" Margin="0,0,8,0" Visibility="Collapsed">
+                    <FontIcon Glyph="&#xE754;" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="#F2F2F2"/>
+                </Button>
+                <Button Content="Cancel" Click="Cancel_Click" Background="#1F1F1F" Foreground="#F2F2F2"
+                        BorderThickness="0" Padding="12,8" FontSize="13" FontWeight="SemiBold"/>
+            </StackPanel>
+        </Grid>
+
+        <!-- Bottom Hint & Feedback -->
+        <Grid VerticalAlignment="Bottom" Background="#CC000000" Padding="16,12">
+            <StackPanel>
+                <TextBlock Text="Point the camera at the QR code. Tap to focus"
+                           FontSize="13" Foreground="#F2F2F2" TextWrapping="Wrap" TextAlignment="Center"/>
+                <TextBlock x:Name="TvQrStatus" Text="" FontSize="12" Foreground="#A0A0A0"
+                           TextWrapping="Wrap" TextAlignment="Center" Margin="0,4,0,0"/>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</UserControl>

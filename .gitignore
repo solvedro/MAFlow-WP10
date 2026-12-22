@@ -1,0 +1,20 @@
+# Build output
+bin/
+obj/
+AppPackages/
+BundleArtifacts/
+.vs/
+*.user
+*.suo
+
+# Signing keys: every builder creates their own (see README)
+*.pfx
+*.pvk
+*.cer
+
+# Raw device screenshots; the published set lives in docs/screenshots
+/screenshots/
+
+# Local tooling
+.claude/
+__pycache__/
