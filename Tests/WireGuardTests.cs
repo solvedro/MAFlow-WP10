@@ -94,7 +94,7 @@ DNS = 1.1.1.1
 [Peer]
 PublicKey = {peerPub}
 Endpoint = home.example.com:51820
-AllowedIPs = 192.168.100.0/24, 10.66.66.0/24
+AllowedIPs = 192.168.1.0/24, 10.66.66.0/24
 PersistentKeepalive = 25
 ";
             var cfg = WireGuardConfig.Parse(conf);
@@ -104,7 +104,7 @@ PersistentKeepalive = 25
             Assert.Equal("home.example.com", cfg.EndpointHost);
             Assert.Equal(51820, cfg.EndpointPort);
             Assert.Equal(25, cfg.PersistentKeepaliveSec);
-            Assert.True(cfg.MatchesAllowedIp("192.168.100.116"));
+            Assert.True(cfg.MatchesAllowedIp("192.168.1.10"));
             Assert.True(cfg.MatchesAllowedIp("10.66.66.1"));
             Assert.False(cfg.MatchesAllowedIp("8.8.8.8"));
         }
@@ -166,7 +166,7 @@ PersistentKeepalive = 25
             Assert.True(wgClient.ProcessHandshakeResponse(m2));
 
             uint clientIp = 0x0A080002u; // 10.8.0.2
-            uint serverIp = 0xC0A86474u; // 192.168.100.116
+            uint serverIp = 0xC0A8010Au; // 192.168.1.10
             ushort serverPort = 8095;
 
             var serverReceivedApp = new List<byte>();
@@ -273,7 +273,7 @@ PersistentKeepalive = 25
                 "0\r\n\r\n";
 
             using var pipe = new BidirectionalTestStream(Encoding.ASCII.GetBytes(rawHttp));
-            using var resp = await WgHttpClient.SendGetAsync(pipe, "192.168.100.116:8095", "/test");
+            using var resp = await WgHttpClient.SendGetAsync(pipe, "192.168.1.10:8095", "/test");
             Assert.Equal(200, resp.StatusCode);
             Assert.Equal("text/plain", resp.ContentType);
 
@@ -298,7 +298,7 @@ PersistentKeepalive = 25
 
             using var pipe = new BidirectionalTestStream(rxBytes);
             using var ws = new WgWebSocketClient(pipe);
-            await ws.HandshakeAsync("192.168.100.116:8095", "/ws");
+            await ws.HandshakeAsync("192.168.1.10:8095", "/ws");
 
             string received = await ws.ReceiveTextAsync();
             Assert.Equal("{\"server_version\":\"2.10.9\"}", received);

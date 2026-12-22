@@ -9,11 +9,11 @@ namespace MAFlow.Tests
     public class SlimProtocolTests
     {
         [Theory]
-        [InlineData("192.168.100.116", 8095, "192.168.100.116", 8095)]
-        [InlineData("http://192.168.100.116:8096/ws", 8095, "192.168.100.116", 8096)]
+        [InlineData("192.168.1.10", 8095, "192.168.1.10", 8095)]
+        [InlineData("http://192.168.1.10:8096/ws", 8095, "192.168.1.10", 8096)]
         [InlineData("ws://ma.local:9000/api", 8095, "ma.local", 9000)]
         [InlineData("https://music.example.com/", 8095, "music.example.com", 8095)]
-        [InlineData("", 8095, "192.168.100.116", 8095)]
+        [InlineData("", 8095, "", 8095)]
         [InlineData("  10.0.0.5:abc  ", 8095, "10.0.0.5", 8095)]
         public void ParseServerAddress_ParsesExpectedHostAndPort(string raw, int defaultPort, string expectedHost, int expectedPort)
         {
@@ -92,7 +92,7 @@ namespace MAFlow.Tests
             Array.Copy(header, 0, packet, 0, header.Length);
             Array.Copy(reqBytes, 0, packet, header.Length, reqBytes.Length);
 
-            var parsed = SlimProtocol.ParseStrmStart(packet, "192.168.100.116", 8095);
+            var parsed = SlimProtocol.ParseStrmStart(packet, "192.168.1.10", 8095);
 
             Assert.NotNull(parsed);
             Assert.Equal('f', parsed.FormatChar);
@@ -101,7 +101,7 @@ namespace MAFlow.Tests
             Assert.Equal(2, parsed.Channels);
             Assert.True(parsed.BigEndian);
             Assert.Equal("Bearer tok123", parsed.AuthHeader);
-            Assert.Equal("http://192.168.100.116:8097/slimproto/stream/abc.flac", parsed.StreamUrl);
+            Assert.Equal("http://192.168.1.10:8097/slimproto/stream/abc.flac", parsed.StreamUrl);
         }
 
         [Fact]
@@ -117,13 +117,13 @@ namespace MAFlow.Tests
             header[11] = 0x20;     // https flag
             header[18] = 0x00;     // port 0 -> fallback port
 
-            string http = "GET /audio.pcm HTTP/1.1\r\nHost: 192.168.100.200\r\n\r\n";
+            string http = "GET /audio.pcm HTTP/1.1\r\nHost: 192.168.1.20\r\n\r\n";
             byte[] reqBytes = Encoding.UTF8.GetBytes(http);
             byte[] packet = new byte[header.Length + reqBytes.Length];
             Array.Copy(header, 0, packet, 0, header.Length);
             Array.Copy(reqBytes, 0, packet, header.Length, reqBytes.Length);
 
-            var parsed = SlimProtocol.ParseStrmStart(packet, "192.168.100.116", 8095);
+            var parsed = SlimProtocol.ParseStrmStart(packet, "192.168.1.10", 8095);
 
             Assert.NotNull(parsed);
             Assert.Equal('p', parsed.FormatChar);
@@ -131,7 +131,7 @@ namespace MAFlow.Tests
             Assert.Equal(48000, parsed.SampleRate);
             Assert.Equal(1, parsed.Channels);
             Assert.False(parsed.BigEndian);
-            Assert.Equal("https://192.168.100.200:8095/audio.pcm", parsed.StreamUrl);
+            Assert.Equal("https://192.168.1.20:8095/audio.pcm", parsed.StreamUrl);
         }
 
         [Fact]
@@ -190,9 +190,9 @@ namespace MAFlow.Tests
         public void EscapeXmlAndStableHash_SanitizeAndHashDeterministically()
         {
             Assert.Equal("AT&amp;T &lt;Live&gt; &quot;Rock&quot; &apos;99", SlimProtocol.EscapeXml("AT&T <Live> \"Rock\" '99"));
-            uint h1 = SlimProtocol.ComputeStableHash("http://192.168.100.116:8095/imageproxy/a");
-            uint h2 = SlimProtocol.ComputeStableHash("http://192.168.100.116:8095/imageproxy/a");
-            uint h3 = SlimProtocol.ComputeStableHash("http://192.168.100.116:8095/imageproxy/b");
+            uint h1 = SlimProtocol.ComputeStableHash("http://192.168.1.10:8095/imageproxy/a");
+            uint h2 = SlimProtocol.ComputeStableHash("http://192.168.1.10:8095/imageproxy/a");
+            uint h3 = SlimProtocol.ComputeStableHash("http://192.168.1.10:8095/imageproxy/b");
             Assert.Equal(h1, h2);
             Assert.NotEqual(h1, h3);
         }

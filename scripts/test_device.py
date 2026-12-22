@@ -10,7 +10,7 @@ import sys
 import time
 
 WINAPPDEPLOY = r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.15063.0\x86\WinAppDeployCmd.exe"
-MA_HOST = os.environ.get("MA_HOST", "192.168.100.116")
+MA_HOST = os.environ.get("MA_HOST", "192.168.1.10")
 MA_WS_PORT = int(os.environ.get("MA_WS_PORT", "8095"))
 MA_SLIM_PORT = int(os.environ.get("MA_SLIM_PORT", "3483"))
 

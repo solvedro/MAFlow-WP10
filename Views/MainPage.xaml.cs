@@ -1571,6 +1571,7 @@ namespace MAFlow.Views
 
             string rawSrv = TbSettingsServer.Text?.Trim() ?? "";
             var addr = MusicAssistantClient.ParseServerAddress(rawSrv, 8095);
+            if (string.IsNullOrEmpty(addr.Host)) addr = new ServerAddress { Host = _client.ServerHost, Port = _client.ServerPort }; // blank field: keep the current server
             if (addr.Host != _client.ServerHost || addr.Port != _client.ServerPort || wgChanged)
             {
                 _client.SaveCredentials(addr.Host, addr.Port, _client.Username, _client.AuthToken);

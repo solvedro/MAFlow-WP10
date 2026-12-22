@@ -66,7 +66,7 @@ namespace MAFlow.Services
             }
             return new ServerAddressInfo
             {
-                Host = string.IsNullOrWhiteSpace(host) ? "192.168.100.116" : host,
+                Host = host.Trim(),
                 Port = port
             };
         }
