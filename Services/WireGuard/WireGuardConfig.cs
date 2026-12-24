@@ -171,10 +171,23 @@ namespace MAFlow.Services.WireGuard
             return cfg;
         }
 
+        /// <summary>
+        /// Whether traffic to this host belongs in the tunnel. A host name is assumed to; resolve it
+        /// first and ask with the address for a definite answer.
+        /// </summary>
         public bool MatchesAllowedIp(string targetHost)
         {
+            if (!TryParseIpv4(targetHost, out uint ip))
+            {
+                // The tunnel carries IPv4 only, so an IPv6 address always goes direct.
+                return !IPAddress.TryParse((targetHost ?? "").Trim().Trim('[', ']'), out _);
+            }
+            return MatchesAllowedIp(ip);
+        }
+
+        public bool MatchesAllowedIp(uint ip)
+        {
             if (AllowedIps.Count == 0) return true;
-            if (!TryParseIpv4(targetHost, out uint ip)) return true;
             foreach (var range in AllowedIps)
             {
                 if (range.Contains(ip)) return true;

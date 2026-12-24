@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -40,6 +41,8 @@ namespace MAFlow.Services.WireGuard
         private TcpListener _imgListener;
         private DateTime _lastTxUtc = DateTime.MinValue;
         private DateTime _lastRxUtc = DateTime.MinValue;
+        // Host names and the IPv4 address each one last resolved to; see ResolveHostAsync.
+        private readonly ConcurrentDictionary<string, uint> _resolved = new ConcurrentDictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
 
         private WireGuardManager()
         {
@@ -82,7 +85,30 @@ namespace MAFlow.Services.WireGuard
         public bool ShouldTunnel(string host)
         {
             if (!IsEnabled || ParsedConfig == null || !ParsedConfig.IsValid) return false;
+            if (host != null && _resolved.TryGetValue(host, out uint ip)) return ParsedConfig.MatchesAllowedIp(ip);
             return ParsedConfig.MatchesAllowedIp(host);
+        }
+
+        /// <summary>
+        /// Looks a host name up so that ShouldTunnel can decide by its address: a name that resolves
+        /// outside AllowedIPs goes direct, like an address would. Call it before each connection,
+        /// because the same name can resolve differently at home and away.
+        /// </summary>
+        public async Task ResolveHostAsync(string host)
+        {
+            if (!IsEnabled || string.IsNullOrWhiteSpace(host) || IPAddress.TryParse(host.Trim('[', ']'), out _)) return;
+            try
+            {
+                var addrs = await Dns.GetHostAddressesAsync(host);
+                var v4 = addrs.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork);
+                if (v4 != null && WireGuardConfig.TryParseIpv4(v4.ToString(), out uint ip))
+                {
+                    _resolved[host] = ip;
+                    return;
+                }
+            }
+            catch { }
+            _resolved.TryRemove(host, out _);
         }
 
         public string StatusSummary
@@ -194,7 +220,7 @@ namespace MAFlow.Services.WireGuard
             if (!await EnsureTunnelUpAsync())
                 throw new IOException(string.IsNullOrEmpty(LastError) ? "WireGuard tunnel unavailable." : LastError);
 
-            if (!WireGuardConfig.TryParseIpv4(host, out uint dstIp))
+            if (!WireGuardConfig.TryParseIpv4(host, out uint dstIp) && !_resolved.TryGetValue(host, out dstIp))
             {
                 var addrs = await Dns.GetHostAddressesAsync(host);
                 var v4 = addrs.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork);

@@ -321,6 +321,7 @@ namespace MAFlow.Services
 
             try
             {
+                await WireGuardManager.Instance.ResolveHostAsync(ServerHost);
                 if (WireGuardManager.Instance.ShouldTunnel(ServerHost))
                 {
                     using (var timeoutCts = new CancellationTokenSource(12000))

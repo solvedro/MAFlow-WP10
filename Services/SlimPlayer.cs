@@ -625,6 +625,7 @@ namespace MAFlow.Services
                 UserspaceTcpStream wgTcp = null;
                 try
                 {
+                    await WireGuardManager.Instance.ResolveHostAsync(_serverHost);
                     if (WireGuardManager.Instance.ShouldTunnel(_serverHost))
                     {
                         wgTcp = await WireGuardManager.Instance.ConnectTcpAsync(_serverHost, _serverPort, 10000, ct);

@@ -30,7 +30,12 @@ namespace MAFlow.Services.WireGuard
             _retransmitTimer = new Timer(_ => CheckRetransmits(), null, 150, 150);
         }
 
-        public ushort MaxSegmentSize => (ushort)Math.Max(500, _mtu - 44);
+        /// <summary>
+        /// The segment size announced to the server and used for sending. Capped at 1280 so that
+        /// the encrypted packets also fit mobile and PPPoE links, where a larger one is dropped
+        /// without notice and the connection stalls.
+        /// </summary>
+        public ushort MaxSegmentSize => (ushort)Math.Max(536, Math.Min(_mtu - 40, 1280));
 
         public async Task<UserspaceTcpStream> ConnectAsync(uint remoteIpHostOrder, ushort remotePort, int timeoutMs = 10000, CancellationToken ct = default)
         {

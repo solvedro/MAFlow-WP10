@@ -107,6 +107,21 @@ PersistentKeepalive = 25
             Assert.True(cfg.MatchesAllowedIp("192.168.1.10"));
             Assert.True(cfg.MatchesAllowedIp("10.66.66.1"));
             Assert.False(cfg.MatchesAllowedIp("8.8.8.8"));
+            // A name is tunnelled until it is resolved; an IPv6 address never is.
+            Assert.True(cfg.MatchesAllowedIp("music.home.arpa"));
+            Assert.False(cfg.MatchesAllowedIp("fd42:42:42::9"));
+            Assert.False(cfg.MatchesAllowedIp("[fd42:42:42::9]"));
+        }
+
+        [Theory]
+        [InlineData(1420, 1280)]
+        [InlineData(1500, 1280)]
+        [InlineData(1280, 1240)]
+        [InlineData(576, 536)]
+        public void UserspaceTcpStack_CapsSegmentSizeForNarrowLinks(int mtu, int expected)
+        {
+            using (var stack = new UserspaceTcpStack(0x0A000002, mtu, _ => { }))
+                Assert.Equal(expected, stack.MaxSegmentSize);
         }
 
         [Fact]

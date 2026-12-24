@@ -51,7 +51,7 @@ The tunnel is a userspace implementation written for this app (Noise handshake, 
 
 Requirements: Visual Studio 2022 Build Tools with the UWP workload and the Windows 10 SDK 10.0.15063.
 
-The project is signed with `MAFlow_Dev.pfx`, which is not in the repository. Create your own self-signed code-signing certificate with the subject `CN=MAFlow` and save it under that name in the project root (in Visual Studio: open `Package.appxmanifest` → Packaging → Choose Certificate → Create).
+The project is signed with `MAFlow_Dev.pfx`, which is not in the repository. Create your own self-signed code-signing certificate with the subject `CN=solvedro` and save it under that name in the project root (in Visual Studio: open `Package.appxmanifest` → Packaging → Choose Certificate → Create).
 
 ```cmd
 build.cmd                 :: Release|ARM package into AppPackages\
