@@ -497,13 +497,31 @@ namespace MAFlow.Services.WireGuard
             for (int i = 0; i < len; i++) _rxQueue.Enqueue(src[off + i]);
         }
 
+        /// <summary>
+        /// Moves held-back segments that are now in order into the receive queue. A held segment
+        /// can start before _rcvNext when a retransmission overlapped it: its new part is used and
+        /// the entry is dropped, so stale entries never fill the 64 slots.
+        /// </summary>
         private void DrainOutOfOrder()
         {
-            while (_ooo.TryGetValue(_rcvNext, out var nextSeg))
+            while (_ooo.Count > 0)
             {
-                _ooo.Remove(_rcvNext);
-                EnqueueRx(nextSeg, 0, nextSeg.Length);
-                _rcvNext += (uint)nextSeg.Length;
+                uint key = 0;
+                bool found = false;
+                foreach (uint k in _ooo.Keys)
+                {
+                    if (!SeqGt(k, _rcvNext)) { key = k; found = true; break; }
+                }
+                if (!found) return;
+
+                byte[] seg = _ooo[key];
+                _ooo.Remove(key);
+                int skip = (int)(_rcvNext - key);
+                if (skip < seg.Length)
+                {
+                    EnqueueRx(seg, skip, seg.Length - skip);
+                    _rcvNext += (uint)(seg.Length - skip);
+                }
             }
         }
 

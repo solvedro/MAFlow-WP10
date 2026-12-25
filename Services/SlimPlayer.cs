@@ -40,6 +40,23 @@ namespace MAFlow.Services
         public float Volume { get; private set; } = 1.0f;
         public double StreamOffsetSec { get; set; } = 0.0;
         public string LastStreamDebug { get; private set; } = "No stream yet";
+        /// <summary>The last playback failure; LastStreamDebug loses it on the next state change.</summary>
+        public string LastStreamError { get; private set; } = "";
+
+        // What the player did and was told to do, newest last, for the self-test in settings.
+        private readonly System.Collections.Generic.Queue<string> _playLog = new System.Collections.Generic.Queue<string>();
+        // False only between the server's pause and its resume; a newly opened stream otherwise plays.
+        private volatile bool _wantPlaying = true;
+
+        public void LogPlay(string text)
+        {
+            lock (_playLog)
+            {
+                _playLog.Enqueue($"{DateTime.Now:HH:mm:ss.f} {text}");
+                while (_playLog.Count > 24) _playLog.Dequeue();
+            }
+        }
+        public string[] PlayLog { get { lock (_playLog) return _playLog.ToArray(); } }
         public string LastArtDebug { get; private set; } = "No art yet";
 
         public int CurrentPositionMs =>
@@ -169,6 +186,10 @@ namespace MAFlow.Services
                     HasReachedTrackEnd = false;
                     _consecutiveFailures = 0;
                     LastStreamDebug += " | Opened OK";
+                    LogPlay("opened");
+                    // The player sometimes stays paused after opening a stream that replaced a
+                    // paused one, although Play was already asked for; ask again.
+                    _ = EnsureStartedAsync(_activePlaybackItem);
                     _ = SendStatEventAsync("STMs", _lastServerHeartbeat);
                     StartPeriodicStat();
 
@@ -195,6 +216,7 @@ namespace MAFlow.Services
                         _mediaPlayer.PlaybackSession.PlaybackStateChanged += (s, e) =>
                         {
                             try { LastStreamDebug = $"{LastStreamDebug.Split('|')[0].Trim()} | State={s.PlaybackState} Vol={(int)(Volume * 100)}"; } catch { }
+                            try { LogPlay($"state {s.PlaybackState}, {HttpBufferedRandomAccessStream.BytesReceived / 1024} KB in"); } catch { }
                         };
                     }
                 }
@@ -205,6 +227,7 @@ namespace MAFlow.Services
                     IsPlaying = false;
                     HasReachedTrackEnd = true;
                     StopPeriodicStat();
+                    LogPlay($"ended at {CurrentPositionMs / 1000.0:0.0}s");
                     _ = SendStatEventAsync("STMu", _lastServerHeartbeat);
                 };
 
@@ -214,6 +237,8 @@ namespace MAFlow.Services
                     StopPeriodicStat();
                     _consecutiveFailures++;
                     LastStreamDebug += $" | Failed: {e.Error} ({e.ErrorMessage})";
+                    LastStreamError = $"{DateTime.Now:HH:mm:ss} {e.Error} ({e.ErrorMessage}) 0x{(e.ExtendedErrorCode?.HResult ?? 0):X8}";
+                    LogPlay($"failed {e.Error}");
                     Debug.WriteLine($"[SlimPlayer] MediaFailed: {e.Error} - {e.ErrorMessage}");
 
                     // Guard against tight infinite restart loops on unsupported/broken streams
@@ -233,8 +258,8 @@ namespace MAFlow.Services
                     cm.PauseBehavior.EnablingRule = MediaCommandEnablingRule.Always;
                     cm.NextBehavior.EnablingRule = MediaCommandEnablingRule.Always;
                     cm.PreviousBehavior.EnablingRule = MediaCommandEnablingRule.Always;
-                    cm.PlayReceived += (s, args) => { args.Handled = true; MusicAssistantClient.Instance.PlayPause(); };
-                    cm.PauseReceived += (s, args) => { args.Handled = true; MusicAssistantClient.Instance.PlayPause(); };
+                    cm.PlayReceived += (s, args) => { args.Handled = true; MusicAssistantClient.Instance.RequestPlaying(true, "system play"); };
+                    cm.PauseReceived += (s, args) => { args.Handled = true; MusicAssistantClient.Instance.RequestPlaying(false, "system pause"); };
                     cm.NextReceived += (s, args) => { args.Handled = true; MusicAssistantClient.Instance.Next(); };
                     cm.PreviousReceived += (s, args) => { args.Handled = true; MusicAssistantClient.Instance.Previous(); };
                     _wiredCommandManager = true;
@@ -262,8 +287,10 @@ namespace MAFlow.Services
             switch (args.Button)
             {
                 case SystemMediaTransportControlsButton.Play:
+                    MusicAssistantClient.Instance.RequestPlaying(true, "media key play");
+                    break;
                 case SystemMediaTransportControlsButton.Pause:
-                    MusicAssistantClient.Instance.PlayPause();
+                    MusicAssistantClient.Instance.RequestPlaying(false, "media key pause");
                     break;
                 case SystemMediaTransportControlsButton.Next:
                     MusicAssistantClient.Instance.Next();
@@ -776,6 +803,7 @@ namespace MAFlow.Services
         {
             if (bytes.Length == 0) return;
             char cmd = (char)bytes[0];
+            if (cmd != 't') LogPlay($"server: strm {cmd}" + (bytes.Length > 2 ? $" autostart={(char)bytes[1]}" : ""));
 
             switch (cmd)
             {
@@ -895,6 +923,7 @@ namespace MAFlow.Services
             catch (Exception ex)
             {
                 LastStreamDebug += $" | Ex: {ex.Message}";
+                LastStreamError = $"{DateTime.Now:HH:mm:ss} {ex.GetType().Name}: {ex.Message}";
                 Debug.WriteLine($"[SlimPlayer] PlayStreamUrl error: {ex.Message}");
                 IsPlaying = false;
                 _ = SendStatEventAsync("STMn", _lastServerHeartbeat);
@@ -906,13 +935,42 @@ namespace MAFlow.Services
             var item = new MediaPlaybackItem(source);
             ApplyItemDisplayProperties(item);
             _activePlaybackItem = item;
+            _wantPlaying = true;
             _mediaPlayer.Source = item;
             _mediaPlayer.Play();
+        }
+
+        /// <summary>
+        /// A stream that opens while the player is still settling from the previous one can come up
+        /// paused, and a Play issued at that moment is ignored. Asks again until it runs, unless
+        /// the server paused it or another stream took over.
+        /// </summary>
+        private async Task EnsureStartedAsync(MediaPlaybackItem item)
+        {
+            for (int attempt = 1; attempt <= 12; attempt++)
+            {
+                await Task.Delay(attempt == 1 ? 150 : 500);
+                var player = _mediaPlayer;
+                if (player == null || !_wantPlaying || !ReferenceEquals(item, _activePlaybackItem)) return;
+                try
+                {
+                    var state = player.PlaybackSession.PlaybackState;
+                    if (state == MediaPlaybackState.Playing || state == MediaPlaybackState.Buffering) return;
+                    LogPlay($"still {state}, play again ({attempt})");
+                    player.Play();
+                }
+                catch (Exception ex)
+                {
+                    LogPlay($"play again failed: {ex.GetType().Name} 0x{ex.HResult:X8}");
+                }
+            }
         }
 
         private void PausePlayback()
         {
             StopPeriodicStat();
+            _wantPlaying = false;
+            LogPlay($"pausing at {CurrentPositionMs / 1000.0:0.0}s");
             try
             {
                 _mediaPlayer?.Pause();
@@ -927,6 +985,7 @@ namespace MAFlow.Services
             try
             {
                 HasReachedTrackEnd = false;
+                _wantPlaying = true;
                 _mediaPlayer?.Play();
                 IsPlaying = true;
                 if (_smtc != null) _smtc.PlaybackStatus = MediaPlaybackStatus.Playing;
@@ -947,7 +1006,8 @@ namespace MAFlow.Services
                 _activePlaybackItem = null;
                 if (_mediaPlayer != null)
                 {
-                    _mediaPlayer.Pause();
+                    // Pausing with nothing loaded is held back and lands on the next stream.
+                    if (_mediaPlayer.Source != null) _mediaPlayer.Pause();
                     _mediaPlayer.Source = null;
                 }
             }
@@ -1180,15 +1240,27 @@ namespace MAFlow.Services
             Task.Run(DownloadLoopAsync, ct);
         }
 
+        /// <summary>How the last audio download went, for the self-test in settings.</summary>
+        public static string LastFetch { get; private set; } = "";
+        /// <summary>Bytes of the current download so far.</summary>
+        public static long BytesReceived { get; private set; }
+
         private async Task DownloadLoopAsync()
         {
+            string how = "direct";
+            string outcome = "ended";
+            BytesReceived = 0;
             try
             {
                 var uri = new Uri(_url);
                 if (WireGuardManager.Instance.ShouldTunnel(uri.Host))
                 {
+                    how = "tunnel";
+                    LastFetch = $"{DateTime.Now:HH:mm:ss} tunnel: connecting to {uri.Host}:{uri.Port}";
                     using (var resp = await WireGuardManager.Instance.OpenHttpStreamAsync(_url, _auth, null, _ct))
                     {
+                        outcome = $"HTTP {resp.StatusCode}";
+                        LastFetch = $"{DateTime.Now:HH:mm:ss} tunnel: HTTP {resp.StatusCode}, length {resp.ContentLength}";
                         if (resp.StatusCode < 200 || resp.StatusCode >= 300) return;
                         if (resp.ContentLength > 0)
                         {
@@ -1205,6 +1277,7 @@ namespace MAFlow.Services
                                 _buffer.Position = _buffer.Length;
                                 _buffer.Write(chunk, 0, read);
                                 _buffer.Position = prevPos;
+                                BytesReceived = _buffer.Length;
                             }
                             try { _dataSignal.Release(); } catch { }
                         }
@@ -1217,8 +1290,10 @@ namespace MAFlow.Services
                     if (!string.IsNullOrEmpty(_auth))
                         http.DefaultRequestHeaders.TryAddWithoutValidation("Authorization", _auth);
 
+                    LastFetch = $"{DateTime.Now:HH:mm:ss} direct: connecting to {uri.Host}:{uri.Port}";
                     using (var resp = await http.GetAsync(_url, HttpCompletionOption.ResponseHeadersRead, _ct))
                     {
+                        outcome = $"HTTP {(int)resp.StatusCode}";
                         resp.EnsureSuccessStatusCode();
                         if (resp.Content.Headers.ContentLength.HasValue)
                         {
@@ -1238,6 +1313,7 @@ namespace MAFlow.Services
                                     _buffer.Position = _buffer.Length;
                                     _buffer.Write(chunk, 0, read);
                                     _buffer.Position = prevPos;
+                                    BytesReceived = _buffer.Length;
                                 }
                                 try { _dataSignal.Release(); } catch { }
                             }
@@ -1245,10 +1321,15 @@ namespace MAFlow.Services
                     }
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                outcome += $", {ex.GetType().Name}: {ex.Message}";
+            }
             finally
             {
-                lock (_lock) _completed = true;
+                long got;
+                lock (_lock) { _completed = true; got = _buffer.Length; }
+                LastFetch = $"{DateTime.Now:HH:mm:ss} {how}: {outcome}, {got} bytes received";
                 try { _dataSignal.Release(10); } catch { }
             }
         }
@@ -1279,7 +1360,12 @@ namespace MAFlow.Services
                             return buffer;
                         }
 
-                        if (avail > 0)
+                        // The player takes a short read for the end of the audio. Over a slow link the
+                        // download is only a little ahead of the player, so wait for the whole amount
+                        // unless the caller accepts less or no more is coming.
+                        bool enough = avail >= Math.Min(count, buffer.Capacity) || done ||
+                                      (options & InputStreamOptions.Partial) != 0;
+                        if (avail > 0 && enough)
                         {
                             uint maxCap = Math.Min(count, buffer.Capacity);
                             int toRead = (int)Math.Min(maxCap, (uint)avail);

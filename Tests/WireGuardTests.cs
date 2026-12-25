@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -249,6 +250,40 @@ PersistentKeepalive = 25
 
             Assert.Equal("GET /ws HTTP/1.1\r\n\r\n", Encoding.ASCII.GetString(serverReceivedApp.ToArray()));
             Assert.Equal("Hello, World!", Encoding.ASCII.GetString(allRead.ToArray()));
+        }
+
+        [Fact]
+        public async Task UserspaceTcpStack_UsesHeldSegmentThatARetransmissionOverlaps()
+        {
+            uint clientIp = 0x0A080002u, serverIp = 0xC0A8010Au;
+            ushort serverPort = 8097, clientPort = 0;
+            uint clientIsn = 0, serverSeq = 70000;
+            UserspaceTcpStack stack = null;
+            stack = new UserspaceTcpStack(clientIp, 1420, ip =>
+            {
+                if ((ip[33] & 0x02) == 0) return;
+                clientPort = (ushort)((ip[20] << 8) | ip[21]);
+                clientIsn = UserspaceTcpStack.ReadBeUInt32(ip, 24) + 1;
+                stack.OnIncomingIpPacket(BuildTestTcpIpPacket(serverIp, serverPort, clientIp, clientPort, serverSeq, clientIsn, 0x12, Array.Empty<byte>()));
+            });
+            using var cleanup = stack;
+            using var stream = await stack.ConnectAsync(serverIp, serverPort, 3000);
+            uint first = serverSeq + 1;
+
+            byte[] data = Encoding.ASCII.GetBytes("0123456789abcdefghij");
+            // Bytes 10..19 arrive early and are held; then bytes 0..14 arrive, overlapping them.
+            stack.OnIncomingIpPacket(BuildTestTcpIpPacket(serverIp, serverPort, clientIp, clientPort, first + 10, clientIsn, 0x10, data.Skip(10).ToArray()));
+            stack.OnIncomingIpPacket(BuildTestTcpIpPacket(serverIp, serverPort, clientIp, clientPort, first, clientIsn, 0x10, data.Take(15).ToArray()));
+
+            var got = new List<byte>();
+            var buf = new byte[64];
+            while (got.Count < data.Length)
+            {
+                int n = await stream.ReadAsync(buf, 0, buf.Length, new CancellationTokenSource(2000).Token);
+                Assert.True(n > 0);
+                got.AddRange(buf.Take(n));
+            }
+            Assert.Equal("0123456789abcdefghij", Encoding.ASCII.GetString(got.ToArray()));
         }
 
         private static byte[] BuildTestTcpIpPacket(uint srcIp, ushort srcPort, uint dstIp, ushort dstPort, uint seq, uint ack, byte flags, byte[] payload)

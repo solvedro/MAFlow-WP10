@@ -222,6 +222,22 @@ namespace MAFlow.Services
             return new AuthResult(true);
         }
 
+        // The last connection events, shown by the self-test in settings: on the phone this is the
+        // only way to see why a connection dropped.
+        private readonly Queue<string> _connLog = new Queue<string>();
+
+        private void LogConn(string text)
+        {
+            lock (_connLog)
+            {
+                _connLog.Enqueue($"{DateTime.Now:HH:mm:ss} {text}");
+                while (_connLog.Count > 30) _connLog.Dequeue();
+            }
+        }
+
+        // A live connection of either kind: the native socket, or the one inside the WireGuard tunnel.
+        private bool HasSocket => _wgWs != null || (_ws != null && _wsWriter != null);
+
         public Task<AuthResult> ConnectWithSavedSessionAsync() => EnsureConnectedAsync(forceReconnect: true);
 
         public async Task<AuthResult> EnsureConnectedAsync(bool forceReconnect = false, long staleGeneration = -1)
@@ -229,16 +245,17 @@ namespace MAFlow.Services
             if (string.IsNullOrEmpty(AuthToken))
                 return new AuthResult(false, "No saved session");
 
-            if (!forceReconnect && IsConnected && IsAuthenticated && _ws != null && _wsWriter != null)
+            if (!forceReconnect && IsConnected && IsAuthenticated && HasSocket)
                 return new AuthResult(true);
 
             await _reconnectLock.WaitAsync();
             try
             {
                 bool alreadyReplaced = staleGeneration >= 0 && Interlocked.Read(ref _connectionGeneration) != staleGeneration;
-                if ((!forceReconnect || alreadyReplaced) && IsConnected && IsAuthenticated && _ws != null && _wsWriter != null)
+                if ((!forceReconnect || alreadyReplaced) && IsConnected && IsAuthenticated && HasSocket)
                     return new AuthResult(true);
 
+                LogConn($"reconnect (force={forceReconnect}, connected={IsConnected}, auth={IsAuthenticated}, socket={HasSocket})");
                 Disconnect(stopAutoReconnect: true);
                 Interlocked.Increment(ref _connectionGeneration);
 
@@ -340,6 +357,7 @@ namespace MAFlow.Services
                             IsConnecting = false;
                         }
 
+                        LogConn("tunnel socket open");
                         _ = Task.Run(() => ReceiveWgWsLoopAsync(wgWs, rxCts.Token), rxCts.Token);
                         NotifyConnectionChanged(true, null);
                         return await greetingTcs.Task;
@@ -381,6 +399,7 @@ namespace MAFlow.Services
                 // WinRT socket errors carry boilerplate lines; name the target instead.
                 string error = $"Could not reach {ServerHost}:{ServerPort}";
                 Debug.WriteLine($"[MA] Connect failed: {ex.Message}");
+                LogConn($"connect failed: {ex.GetType().Name}: {ex.Message}");
                 greetingTcs.TrySetResult(new AuthResult(false, error));
                 NotifyConnectionChanged(false, error);
                 return new AuthResult(false, error);
@@ -403,6 +422,7 @@ namespace MAFlow.Services
             {
                 reason = ex.Message;
             }
+            LogConn($"tunnel socket ended: {reason} (cancelled={ct.IsCancellationRequested})");
             if (!ct.IsCancellationRequested)
                 OnDisconnected(reason);
         }
@@ -678,6 +698,9 @@ namespace MAFlow.Services
 
         public async Task<CommandResult> SendCommandAsync(string command, JsonObject args = null, int timeoutMs = 15000)
         {
+            if ((command.StartsWith("player_queues/") || command.StartsWith("players/cmd/")) &&
+                !command.EndsWith("/all") && !command.EndsWith("/items") && !command.EndsWith("volume_set"))
+                SlimPlayer.Instance.LogPlay("app: " + command);
             bool isAuthOrInfo = command == "auth" || command == "auth/login";
             if (!isAuthOrInfo && (!IsConnected || !IsAuthenticated || (_ws == null && _wgWs == null)) && IsLoggedIn)
             {
@@ -686,12 +709,14 @@ namespace MAFlow.Services
 
             long gen = Interlocked.Read(ref _connectionGeneration);
             var res = await SendCommandOnceAsync(command, args, timeoutMs);
+            if (!string.IsNullOrEmpty(res.Error)) LogConn($"{command}: {res.Error}");
             if (!isAuthOrInfo && IsLoggedIn && SlimProtocol.IsTransientConnectionError(res.Error))
             {
                 bool forceReconnect = Interlocked.Read(ref _connectionGeneration) == gen;
                 var reconnected = await EnsureConnectedAsync(forceReconnect: forceReconnect, staleGeneration: gen);
                 if (reconnected.Success)
                     res = await SendCommandOnceAsync(command, args, timeoutMs);
+                LogConn($"{command} retry: reconnect={(reconnected.Success ? "ok" : reconnected.Error)}, result={(string.IsNullOrEmpty(res.Error) ? "ok" : res.Error)}");
             }
             return res;
         }
@@ -914,6 +939,19 @@ namespace MAFlow.Services
         }
 
         public async void PlayPause(string playerId = null) => await PlayPauseAsync(playerId);
+
+        /// <summary>
+        /// A play or a pause asked for by the system (lock screen, headset, an audio interruption).
+        /// Unlike the button in the app it names the state it wants, so it must not toggle: a
+        /// "play" that arrives while the music is already playing would otherwise pause it.
+        /// </summary>
+        public void RequestPlaying(bool want, string source)
+        {
+            var player = ActivePlayer;
+            bool already = player != null && player.IsPlaying == want;
+            SlimPlayer.Instance.LogPlay(source + (already ? " (ignored, already so)" : ""));
+            if (!already) PlayPause();
+        }
 
         public async Task PlayPauseAsync(string playerId = null)
         {
@@ -1351,6 +1389,11 @@ namespace MAFlow.Services
             sb.AppendLine($"WS: {(IsConnected ? "OK" : "DOWN")} ({WsUrl})");
             sb.AppendLine($"Auth: {(IsAuthenticated ? "OK" : "NO")}");
             sb.AppendLine($"Slimproto: {(SlimPlayer.Instance.IsConnected ? "Connected" : "Disconnected")} (ID {SlimPlayer.Instance.PlayerId})");
+            sb.AppendLine(WireGuardManager.Instance.StatusSummary);
+            string[] events;
+            lock (_connLog) events = _connLog.ToArray();
+            sb.AppendLine($"Connection log ({events.Length}):");
+            foreach (string line in events) sb.AppendLine(line);
 
             if (IsConnected)
             {
@@ -1372,6 +1415,13 @@ namespace MAFlow.Services
             }
             if (!string.IsNullOrEmpty(SlimPlayer.Instance.LastStreamDebug))
                 sb.AppendLine($"Stream: {SlimPlayer.Instance.LastStreamDebug}");
+            if (!string.IsNullOrEmpty(SlimPlayer.Instance.LastStreamError))
+                sb.AppendLine($"Stream error: {SlimPlayer.Instance.LastStreamError}");
+            if (!string.IsNullOrEmpty(HttpBufferedRandomAccessStream.LastFetch))
+                sb.AppendLine($"Fetch: {HttpBufferedRandomAccessStream.LastFetch} ({HttpBufferedRandomAccessStream.BytesReceived / 1024} KB so far)");
+            var playLog = SlimPlayer.Instance.PlayLog;
+            sb.AppendLine($"Player log ({playLog.Length}):");
+            foreach (string line in playLog) sb.AppendLine(line);
             if (!string.IsNullOrEmpty(SlimPlayer.Instance.LastArtDebug))
                 sb.AppendLine($"Artwork: {SlimPlayer.Instance.LastArtDebug}");
             sb.AppendLine(WireGuardManager.Instance.StatusSummary);

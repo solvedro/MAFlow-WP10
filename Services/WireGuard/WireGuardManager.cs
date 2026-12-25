@@ -159,6 +159,9 @@ namespace MAFlow.Services.WireGuard
 
                 _endpoint = new IPEndPoint(epAddr, ParsedConfig.EndpointPort);
                 _udp = new UdpClient(0, epAddr.AddressFamily);
+                // Audio arrives in bursts; with the small default buffer the excess is dropped and
+                // every drop stalls the stream until the server retransmits.
+                try { _udp.Client.ReceiveBufferSize = 1024 * 1024; } catch { }
 
                 _session = new WireGuardSession(ParsedConfig.PrivateKey, ParsedConfig.PeerPublicKey, ParsedConfig.PresharedKey);
                 _tunnelCts = new CancellationTokenSource();
