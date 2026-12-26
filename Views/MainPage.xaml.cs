@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -56,6 +56,10 @@ namespace MAFlow.Views
         private bool _cfAnimating;
         private bool _cfShowSearch;
         private bool _cfIsImmersive;
+        // On a desktop PC cover flow is a manual toggle and never takes over the window; on a phone it
+        // follows landscape orientation and goes full-screen, as before.
+        private static readonly bool IsDesktop = Windows.System.Profile.AnalyticsInfo.VersionInfo.DeviceFamily == "Windows.Desktop";
+        private bool _coverFlowOn;
         private double _cfFlipProgress;
         private double _cfFlipTarget;
         private bool _cfFlipAnimating;
@@ -77,6 +81,11 @@ namespace MAFlow.Views
         public MainPage()
         {
             this.InitializeComponent();
+            AudioOutput.Changed += () => { var ignored = MusicAssistantClient.DispatchUiAsync(UpdateOutputBadge); };
+            AudioOutput.Start();
+            var allowed = Services.Audio.ExclusiveOutput.CheckAllowedAsync();
+            SlimPlayer.Instance.ExclusiveChanged += () => { var ignored = MusicAssistantClient.DispatchUiAsync(UpdateOutputBadge); };
+            SlimPlayer.Instance.StreamFormatKnown += () => { var ignored = MusicAssistantClient.DispatchUiAsync(() => { RefreshCodecLine(); MaybePromptDacFormat(); }); };
             WireSliderGestures();
             NpControlsStack.SizeChanged += (s, e) => LayoutNowPlaying();
 
@@ -316,6 +325,59 @@ namespace MAFlow.Views
                 : Color.FromArgb(255, 229, 72, 77));
         }
 
+        private bool _showOutput;
+
+        /// <summary>The line under the track details: the output device and its format, when this phone is playing.</summary>
+        private void UpdateOutputBadge()
+        {
+            var slim = SlimPlayer.Instance;
+            if (_showOutput && slim.IsExclusive && slim.ExclusiveFormat.Length > 0)
+            {
+                // Exclusive output bypasses the mixer, so the device runs at the stream's format.
+                string device = AudioOutput.Text;
+                int cut = device.IndexOf(" \u00B7 ", StringComparison.Ordinal);
+                TvOutputBadge.Text = (cut > 0 ? device.Substring(0, cut) : device) + " \u00B7 " + slim.ExclusiveFormat + " \u00B7 exclusive";
+                return;
+            }
+            TvOutputBadge.Text = _showOutput ? AudioOutput.Text : "";
+        }
+
+        /// <summary>
+        /// The track's own format as Music Assistant reports it, and, when this device plays it, whether it
+        /// arrives as it is ("original quality") or converted ("sent as MP3", "sent as FLAC 16-bit / 48 kHz").
+        /// </summary>
+        private string CodecLine(Player player)
+        {
+            if (player == null) return "";
+            var source = player.SourceFormat;
+            if (source == null)
+                return (_client.PreferredCodec ?? "flac").ToUpperInvariant() + (player.IsThisDevice ? " · this phone" : " · remote");
+
+            string line = source.Describe();
+            if (!player.IsThisDevice) return line + " · remote";
+
+            var slim = SlimPlayer.Instance;
+            string sent = slim.StreamCodec;
+            if (sent.Length == 0) return line;                              // no stream from the server yet
+            if (slim.StreamLossless && slim.StreamRate <= 0) return line;   // lossless, header not read yet
+
+            bool sameCodec = string.Equals(sent, source.Codec, StringComparison.OrdinalIgnoreCase);
+            bool sameRate = slim.StreamRate <= 0 || source.SampleRate <= 0 || slim.StreamRate == source.SampleRate;
+            bool sameBits = slim.StreamBits <= 0 || source.BitDepth <= 0 || source.IsLossy || slim.StreamBits == source.BitDepth;
+            if (sameCodec && sameRate && sameBits) return line + " · original quality";
+
+            string detail = "";
+            if (slim.StreamLossless && slim.StreamRate > 0)
+                detail = " " + (slim.StreamBits > 0 ? slim.StreamBits + "-bit / " : "") + AudioFormatInfo.RateText(slim.StreamRate);
+            return line + " · sent as " + sent + detail;
+        }
+
+        private void RefreshCodecLine()
+        {
+            var active = _client.ActivePlayer;
+            if (active != null) TvCodecBadge.Text = CodecLine(active);
+        }
+
         private void UpdateNowPlayingUI(Player player)
         {
             if (player == null) return;
@@ -388,7 +450,9 @@ namespace MAFlow.Views
             TvNpTitle.Text = string.IsNullOrEmpty(player.Title) ? "Nothing playing" : player.Title;
             TvNpArtist.Text = string.IsNullOrEmpty(player.Artist) ? player.Name : player.Artist;
             TvNpAlbum.Text = player.Album ?? "";
-            TvCodecBadge.Text = (_client.PreferredCodec ?? "mp3").ToUpperInvariant() + (player.IsThisDevice ? " · this phone" : " · remote");
+            _showOutput = player.IsThisDevice;
+            UpdateOutputBadge();
+            TvCodecBadge.Text = CodecLine(player);
 
             IconPlayPause.Glyph = player.IsPlaying ? "\uE769" : "\uE768";
             IconMiniPlayPause.Glyph = player.IsPlaying ? "\uE769" : "\uE768";
@@ -679,11 +743,17 @@ namespace MAFlow.Views
                 RenderCoverFlow();
         }
 
+        private void ToggleCoverFlow_Click(object sender, RoutedEventArgs e)
+        {
+            _coverFlowOn = !_coverFlowOn;
+            UpdateLibraryPresentationMode();
+        }
+
         private bool ShouldShowCoverFlow =>
             _currentTab == "albums" &&
             _cfAlbums.Count > 0 &&
             RootGrid.ActualWidth >= 520 &&
-            RootGrid.ActualWidth > RootGrid.ActualHeight;
+            (IsDesktop ? _coverFlowOn : RootGrid.ActualWidth > RootGrid.ActualHeight);
 
         private void UpdateLibraryPresentationMode()
         {
@@ -694,7 +764,10 @@ namespace MAFlow.Views
             CoverFlowHost.Visibility = showCf ? Visibility.Visible : Visibility.Collapsed;
             LvMedia.Visibility = showCf ? Visibility.Collapsed : Visibility.Visible;
 
-            bool immersive = showCf && DetailOverlay.Visibility != Visibility.Visible;
+            // Desktop keeps its chrome (so the toggle stays reachable) and never goes full-screen.
+            bool immersive = showCf && !IsDesktop && DetailOverlay.Visibility != Visibility.Visible;
+            if (BtnCoverFlow != null)
+                BtnCoverFlow.Visibility = (IsDesktop && _currentTab == "albums" && _cfAlbums.Count > 0) ? Visibility.Visible : Visibility.Collapsed;
             if (TopHeaderBar != null) TopHeaderBar.Visibility = immersive ? Visibility.Collapsed : Visibility.Visible;
             if (BottomNavBar != null) BottomNavBar.Visibility = immersive ? Visibility.Collapsed : Visibility.Visible;
             if (MiniPlayerBar != null) MiniPlayerBar.Visibility = (isNowPlaying || immersive) ? Visibility.Collapsed : Visibility.Visible;
@@ -1472,7 +1545,159 @@ namespace MAFlow.Views
                 : "Slimproto: not connected";
             TvSettingsStreamDebug.Text = SlimPlayer.Instance.LastStreamDebug;
 
+            // Exclusive output only where Windows lets an app take the device for itself: a PC, not a phone.
+            PanelExclusive.Visibility = Services.Audio.ExclusiveOutput.Allowed ? Visibility.Visible : Visibility.Collapsed;
+            ToggleExclusive.IsOn = Services.Audio.ExclusiveOutput.Enabled;
+            UpdateDacPanel();
+
             SettingsOverlay.Visibility = Visibility.Visible;
+        }
+
+        private void ToggleExclusive_Toggled(object sender, RoutedEventArgs e)
+        {
+            Services.Audio.ExclusiveOutput.Enabled = ToggleExclusive.IsOn;
+        }
+
+        // ---- Hi-res DAC output format (interop-unlocked phones) ----
+
+        private string _dacKey;
+        private bool _dacChecked;
+        private bool _dacCanControl;
+        private string _dacPromptedTrack = "";
+        private bool _dacDialogOpen;
+
+        /// <summary>True once we know this phone lets the app write the output format (interop-unlocked).</summary>
+        private bool EnsureDacControl()
+        {
+            string key = Services.Audio.DacFormat.CurrentOutputKey();
+            if (key == null) { _dacCanControl = false; return false; }
+            if (!_dacChecked || key != _dacKey)
+            {
+                _dacKey = key;
+                _dacChecked = true;
+                try { _dacCanControl = Services.Audio.DacFormat.CanControl(key); }
+                catch { _dacCanControl = false; }
+            }
+            return _dacCanControl;
+        }
+
+        private void UpdateDacPanel()
+        {
+            if (!EnsureDacControl()) { PanelDacFormat.Visibility = Visibility.Collapsed; return; }
+            var now = Services.Audio.DacFormat.Current(_dacKey);
+            TvDacCurrent.Text = now != null ? "Output is set to " + now.Value + "." : "";
+            PanelDacFormat.Visibility = Visibility.Visible;
+        }
+
+        private async void BtnDacFormat_Click(object sender, RoutedEventArgs e)
+        {
+            await ShowDacDialogAsync(null);
+            UpdateDacPanel();
+        }
+
+        /// <summary>When the stream playing here wants a different DAC setting, offer the change (unless turned off).</summary>
+        private async void MaybePromptDacFormat()
+        {
+            var slim = SlimPlayer.Instance;
+            if (_dacDialogOpen || !Services.Audio.DacFormat.PromptEnabled || slim.IsExclusive) return;
+            var active = _client.ActivePlayer;
+            if (active == null || !active.IsThisDevice) return;
+            string trackKey = active.Title + "|" + active.Artist + "|" + active.Album;
+            if (trackKey == _dacPromptedTrack) return;
+            var ideal = Services.Audio.DacFormat.IdealFor(slim.StreamRate, slim.StreamBits, slim.StreamLossless);
+            if (ideal == null) return;                              // lossy, or format not known yet
+            _dacPromptedTrack = trackKey;                           // ask once per track
+            if (!EnsureDacControl()) return;
+            var target = Services.Audio.DacFormat.Match(Services.Audio.DacFormat.Supported(_dacKey), ideal.Value);
+            if (target == null) return;                             // DAC can't do this rate
+            var current = Services.Audio.DacFormat.Current(_dacKey);
+            if (current == null || current.Value.Equals(target.Value)) return;   // already right
+            await ShowDacDialogAsync(target);
+        }
+
+        private async Task ShowDacDialogAsync(Services.Audio.DacFormat.Fmt? preselect)
+        {
+            if (_dacDialogOpen) return;
+            string key = EnsureDacControl() ? _dacKey : null;
+            if (key == null) return;
+            var supported = Services.Audio.DacFormat.Supported(key);
+            if (supported.Count == 0) return;
+            var current = Services.Audio.DacFormat.Current(key);
+
+            var panel = new StackPanel();
+            if (preselect != null)
+                panel.Children.Add(new TextBlock
+                {
+                    Text = "This track plays best at " + preselect.Value + ", but the output is set to " +
+                           (current?.ToString() ?? "an unknown format") + ".",
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 0, 0, 8)
+                });
+
+            var group = new List<RadioButton>();
+            var choose = preselect ?? current;
+            foreach (var f in supported.OrderBy(x => x.Rate).ThenBy(x => x.Bits))
+            {
+                var rb = new RadioButton
+                {
+                    Content = f.ToString() + (current != null && current.Value.Equals(f) ? "  (current)" : ""),
+                    GroupName = "dacfmt",
+                    IsChecked = choose != null && choose.Value.Equals(f),
+                    Tag = f
+                };
+                group.Add(rb);
+                panel.Children.Add(rb);
+            }
+            if (!group.Any(r => r.IsChecked == true) && group.Count > 0) group[0].IsChecked = true;
+
+            var dontAsk = new CheckBox
+            {
+                Content = "Don't offer this during playback",
+                IsChecked = !Services.Audio.DacFormat.PromptEnabled,
+                Margin = new Thickness(0, 10, 0, 0)
+            };
+            panel.Children.Add(dontAsk);
+
+            var dialog = new ContentDialog
+            {
+                Title = "Output format",
+                Content = panel,
+                PrimaryButtonText = "Apply",
+                CloseButtonText = "Cancel"
+            };
+
+            _dacDialogOpen = true;
+            try
+            {
+                var result = await dialog.ShowAsync();
+                Services.Audio.DacFormat.PromptEnabled = !(dontAsk.IsChecked == true);
+                if (result != ContentDialogResult.Primary) return;
+                var pick = group.FirstOrDefault(r => r.IsChecked == true);
+                if (pick == null) return;
+                var f = (Services.Audio.DacFormat.Fmt)pick.Tag;
+                int code = Services.Audio.DacFormat.SetFormat(key, f.Rate, f.Bits);
+                string title, message;
+                if (code != 0)
+                {
+                    title = "Could not change the format";
+                    message = "The registry write failed (0x" + code.ToString("X8") + ").";
+                }
+                else
+                {
+                    AudioOutput.Refresh();
+                    UpdateDacPanel();
+                    // A fresh stream after the device goes idle re-reads the format, so restart the track.
+                    bool restarted = await SlimPlayer.Instance.ReapplyFormatAsync();
+                    AudioOutput.Refresh();
+                    title = "Output format";
+                    message = restarted
+                        ? "Set to " + f + ". The track was restarted so the device switched to it."
+                        : "Set to " + f + ". It takes effect the next time a track starts.";
+                }
+                var done = new ContentDialog { Title = title, Content = message, CloseButtonText = "OK" };
+                await done.ShowAsync();
+            }
+            finally { _dacDialogOpen = false; }
         }
 
         private void CloseSettings_Click(object sender, RoutedEventArgs e)
@@ -1549,7 +1774,7 @@ namespace MAFlow.Views
 
         private async void SaveSettings_Click(object sender, RoutedEventArgs e)
         {
-            string codec = (CbCodec.SelectedItem as ComboBoxItem)?.Tag as string ?? "mp3";
+            string codec = (CbCodec.SelectedItem as ComboBoxItem)?.Tag as string ?? "flac";
             bool enableLocal = ToggleLocalPlayer.IsOn;
             bool enableLockArt = ToggleLockScreenArt.IsOn;
             _client.SavePlayerSettings(codec, enableLocal, enableLockArt);

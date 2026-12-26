@@ -47,7 +47,7 @@ namespace MAFlow.Services
         public int ServerPort { get; private set; } = 8095;
         public string Username { get; private set; } = "";
         public string AuthToken { get; private set; } = "";
-        public string PreferredCodec { get; set; } = "mp3";
+        public string PreferredCodec { get; set; } = "flac";
         public bool EnableLocalPlayer { get; set; } = true;
         public bool EnableLockScreenArt { get; set; } = true;
 
@@ -82,6 +82,13 @@ namespace MAFlow.Services
                 AuthToken = ts;
             if (vals.TryGetValue("output_codec", out var c) && c is string cs && !string.IsNullOrWhiteSpace(cs))
                 PreferredCodec = cs;
+            // FLAC became the default (lossless, so hi-res reaches the device). Move an MP3 saved under the old
+            // default over once; anything chosen after this is kept.
+            if (!vals.ContainsKey("codec_default_flac"))
+            {
+                if (PreferredCodec == "mp3") { PreferredCodec = "flac"; vals["output_codec"] = PreferredCodec; }
+                vals["codec_default_flac"] = true;
+            }
             if (vals.TryGetValue("enable_local_player", out var e) && e is bool eb)
                 EnableLocalPlayer = eb;
             if (vals.TryGetValue("enable_lockscreen_art", out var ls) && ls is bool lsb)
@@ -106,7 +113,7 @@ namespace MAFlow.Services
 
         public void SavePlayerSettings(string codec, bool enableLocal, bool enableLockScreenArt = true)
         {
-            PreferredCodec = string.IsNullOrWhiteSpace(codec) ? "mp3" : codec;
+            PreferredCodec = string.IsNullOrWhiteSpace(codec) ? "flac" : codec;
             EnableLocalPlayer = enableLocal;
             EnableLockScreenArt = enableLockScreenArt;
             var vals = ApplicationData.Current.LocalSettings.Values;

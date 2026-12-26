@@ -9,7 +9,7 @@
   <Identity
     Name="MAFlow.Win10Mobile"
     Publisher="CN=solvedro"
-    Version="1.1.38.0" />
+    Version="1.1.42.0" />
 
   <mp:PhoneIdentity PhoneProductId="8b3f4a12-7c91-4d5e-a210-9f8e6b4c3d21" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 

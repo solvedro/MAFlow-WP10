@@ -90,7 +90,9 @@ namespace MAFlow.Services
                 byte[] pad = new byte[28];
                 ms.Write(pad, 0, pad.Length);
                 string name = string.IsNullOrWhiteSpace(playerName) ? "Lumia 950 XL" : playerName;
-                string caps = $"Model=squeezeplay,ModelName={name},Firmware=1.0,MaxSampleRate=48000,aac,mp3,flc,pcm";
+                // 192 kHz so the server sends hi-res music at its own rate instead of resampling it to 48 kHz;
+                // Windows mixes anything the output device cannot take.
+                string caps = $"Model=squeezeplay,ModelName={name},Firmware=1.0,MaxSampleRate=192000,aac,mp3,flc,pcm";
                 byte[] capBytes = Encoding.UTF8.GetBytes(caps);
                 ms.Write(capBytes, 0, capBytes.Length);
                 return ms.ToArray();

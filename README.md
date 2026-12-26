@@ -18,9 +18,12 @@ Built and tested on a Lumia 950 XL (ARM, Windows 10 Mobile build 15063–15254).
 ## Features
 
 - **Remote control** for any Music Assistant player: play, pause, seek, volume, shuffle, repeat, queue.
-- **Play on the phone**: the phone registers as a Squeezebox-style player (Slimproto), with MP3, AAC, FLAC or uncompressed PCM streams, lock-screen artwork and the system media controls.
+- **Play on the phone**: the phone registers as a Squeezebox-style player (Slimproto), with FLAC (the default), uncompressed PCM, MP3 or AAC streams, lock-screen artwork and the system media controls.
+- **Hi-res audio**: the player accepts up to 192 kHz, so 24-bit / 96 kHz files arrive at their own rate. The now-playing screen shows each track's real format (from Music Assistant), whether it reaches this device unchanged or converted, and the output device with the format it is receiving.
+- **USB DAC format** (interop-unlocked phones): in settings, and optionally as a prompt while a track plays, set a USB DAC's output format to the track's own bit depth and sample rate. The change applies without unplugging the DAC.
+- **Exclusive output on a PC**: where Windows allows it, FLAC goes to the sound device untouched at the file's own format, bypassing the system mixer. Windows 10 Mobile does not allow exclusive mode.
 - **Library and search** across albums, artists, songs and playlists, with the logo of the provider each item comes from (needs Music Assistant 2.10 or newer).
-- **Cover flow** when the phone is held in landscape.
+- **Cover flow** when the phone is held in landscape; on a PC, a button in the albums search bar switches it on and off.
 - **Built-in WireGuard tunnel** for reaching a server at home from outside, without any system VPN. Paste a config or scan its QR code.
 - Sign in with a username and password or with an API token.
 
@@ -43,6 +46,12 @@ Built and tested on a Lumia 950 XL (ARM, Windows 10 Mobile build 15063–15254).
 
 The package is signed with a self-signed development certificate, so it only installs on a phone in developer mode.
 
+### On a Windows PC
+
+1. Download `MAFlow_<version>_x64.zip` from the [releases page](../../releases) and unpack it.
+2. Right-click `Add-AppDevPackage.ps1` → **Run with PowerShell** and accept the administrator prompt. It trusts the bundled certificate, installs the dependencies and installs the app.
+3. MAFlow appears in the Start menu. To use exclusive output, choose FLAC as the output codec and turn on **Exclusive audio output** in settings.
+
 ## The WireGuard tunnel
 
 The tunnel is a userspace implementation written for this app (Noise handshake, ChaCha20-Poly1305, a minimal TCP/IP stack), because Windows 10 Mobile has no WireGuard client. It carries only MAFlow's own traffic to addresses inside the config's `AllowedIPs`. It has not been audited; treat it as a convenience for a home music server, not as a general-purpose VPN.
@@ -59,6 +68,12 @@ build_x64.cmd             :: Debug|x64, quick compile check on the desktop
 deploy.cmd                :: update or install on a phone attached over USB
 dotnet test Tests\MAFlow.Tests.csproj
 ```
+
+A desktop (x64) release package is built with
+`MSBuild MAFlow.csproj /t:Restore;Rebuild /p:Configuration=Release;Platform=x64;AppxPackageDir=AppPackages\`.
+The desktop builds are MSIL rather than .NET Native: the .NET Native x64 runtime of this toolchain does not start on current Windows. ARM keeps .NET Native.
+
+The native registry helper behind the USB DAC format feature is built from `native/regshim.c` (see `native/build.cmd`) into `regshim.dll`, which ships only in the ARM package.
 
 `CLAUDE.md` describes the architecture.
 

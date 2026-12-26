@@ -50,6 +50,8 @@ namespace MAFlow.Tests
             Assert.Contains("pcm", caps);
             Assert.Contains("mp3", caps);
             Assert.Contains("aac", caps);
+            // Hi-res must reach the player at its own rate, not be resampled to 48 kHz by the server.
+            Assert.Contains("MaxSampleRate=192000", caps);
         }
 
         [Fact]

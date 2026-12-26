@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using Windows.Data.Json;
 using Windows.UI.Xaml.Media;
@@ -168,6 +168,8 @@ namespace MAFlow.Models
         public string SyncedTo { get; set; } = "";
         public string CurrentQueueItemId { get; set; } = "";
         public int CurrentIndex { get; set; } = -1;
+        /// <summary>The playing track's own file format; null until Music Assistant reports it.</summary>
+        public AudioFormatInfo SourceFormat { get; set; }
         public string ControlQueueId => !string.IsNullOrEmpty(SyncedTo) ? SyncedTo : Id;
 
         public bool ShouldRestartOnPlay(bool localMediaEnded = false)
@@ -287,6 +289,7 @@ namespace MAFlow.Models
             }
 
             var currentItem = JsonHelper.GetObject(json, "current_item");
+            var sourceFormat = AudioFormatInfo.FromQueueItem(currentItem);
             string queueItemId = "";
             int currentIdx = json.ContainsKey("current_index") ? JsonHelper.GetInt(json, "current_index", -1) : -1;
             if (currentItem != null)
@@ -333,6 +336,7 @@ namespace MAFlow.Models
 
             return new Player
             {
+                SourceFormat = sourceFormat,
                 Id = id,
                 Name = name,
                 State = state,
@@ -407,6 +411,7 @@ namespace MAFlow.Models
                 if (string.IsNullOrEmpty(incoming.AlbumId) && sameTrackOrNoMedia) incoming.AlbumId = AlbumId;
                 if (string.IsNullOrEmpty(incoming.CurrentQueueItemId) && sameTrackOrNoMedia) incoming.CurrentQueueItemId = CurrentQueueItemId;
                 if (incoming.CurrentIndex < 0 && sameTrackOrNoMedia) incoming.CurrentIndex = CurrentIndex;
+                if (incoming.SourceFormat == null && sameTrackOrNoMedia) incoming.SourceFormat = SourceFormat;
                 return incoming;
             }
             else
@@ -445,6 +450,7 @@ namespace MAFlow.Models
             double newDur = Duration;
 
             string newQueueItemId = CurrentQueueItemId;
+            var newFormat = SourceFormat;
             int newCurrentIndex = queueJson.ContainsKey("current_index") ? JsonHelper.GetInt(queueJson, "current_index", CurrentIndex) : CurrentIndex;
 
             var currentMedia = JsonHelper.GetObject(queueJson, "current_media");
@@ -466,6 +472,9 @@ namespace MAFlow.Models
             if (currentItem != null)
             {
                 var qid = JsonHelper.GetString(currentItem, "queue_item_id");
+                var format = AudioFormatInfo.FromQueueItem(currentItem);
+                if (format != null) newFormat = format;
+                else if (!string.IsNullOrEmpty(qid) && qid != CurrentQueueItemId) newFormat = null;   // a new track, not reported yet
                 if (!string.IsNullOrEmpty(qid)) newQueueItemId = qid;
                 var t = JsonHelper.GetString(currentItem, "name");
                 if (!string.IsNullOrEmpty(t)) newTitle = t;
@@ -521,10 +530,89 @@ namespace MAFlow.Models
             copy.ElapsedTime = newElapsed;
             copy.ElapsedTimeLastUpdated = newElapsedUpdated;
             copy.CurrentQueueItemId = newQueueItemId;
+            copy.SourceFormat = newFormat;
             copy.CurrentIndex = newCurrentIndex;
             if (queueJson.ContainsKey("repeat_mode")) copy.RepeatMode = JsonHelper.GetString(queueJson, "repeat_mode", RepeatMode);
             if (queueJson.ContainsKey("shuffle_enabled")) copy.ShuffleEnabled = JsonHelper.GetBool(queueJson, "shuffle_enabled", ShuffleEnabled);
             return copy;
+        }
+    }
+
+    /// <summary>
+    /// The format of the track's own file, as Music Assistant reports it: the stream details of the queue
+    /// item once it plays, otherwise the audio format of the library file behind it.
+    /// </summary>
+    public sealed class AudioFormatInfo
+    {
+        public string Codec { get; set; } = "";
+        public int SampleRate { get; set; }
+        public int BitDepth { get; set; }
+        public int BitRateKbps { get; set; }
+
+        public bool IsLossy =>
+            Codec == "MP3" || Codec == "AAC" || Codec == "OGG" || Codec == "OPUS" || Codec == "VORBIS" || Codec == "WMA";
+
+        /// <summary>"44.1 kHz", "96 kHz".</summary>
+        public static string RateText(int hz)
+        {
+            if (hz <= 0) return "";
+            return (hz % 1000 == 0 ? (hz / 1000).ToString() : (hz / 1000.0).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)) + " kHz";
+        }
+
+        /// <summary>"FLAC · 24-bit / 96 kHz · 2751 kbps"; lossy formats leave out the bit depth.</summary>
+        public string Describe()
+        {
+            var parts = new List<string>();
+            if (Codec.Length > 0) parts.Add(Codec);
+            string rate = RateText(SampleRate);
+            if (BitDepth > 0 && !IsLossy) parts.Add(rate.Length > 0 ? BitDepth + "-bit / " + rate : BitDepth + "-bit");
+            else if (rate.Length > 0) parts.Add(rate);
+            if (BitRateKbps > 0) parts.Add(BitRateKbps + " kbps");
+            return string.Join(" \u00B7 ", parts);
+        }
+
+        public static AudioFormatInfo FromQueueItem(JsonObject queueItem)
+        {
+            if (queueItem == null) return null;
+            var details = JsonHelper.GetObject(queueItem, "streamdetails");
+            var found = Parse(details != null ? JsonHelper.GetObject(details, "audio_format") : null);
+            if (found != null) return found;
+
+            var mediaItem = JsonHelper.GetObject(queueItem, "media_item");
+            var mappings = mediaItem != null ? JsonHelper.GetArray(mediaItem, "provider_mappings") : null;
+            if (mappings == null) return null;
+            foreach (var mapping in mappings)
+            {
+                if (mapping.ValueType != JsonValueType.Object) continue;
+                found = Parse(JsonHelper.GetObject(mapping.GetObject(), "audio_format"));
+                if (found != null) return found;
+            }
+            return null;
+        }
+
+        private static AudioFormatInfo Parse(JsonObject format)
+        {
+            if (format == null) return null;
+            string codec = Name(JsonHelper.GetString(format, "codec_type"));
+            if (codec.Length == 0) codec = Name(JsonHelper.GetString(format, "content_type"));
+            if (codec.Length == 0) return null;
+            return new AudioFormatInfo
+            {
+                Codec = codec,
+                SampleRate = (int)JsonHelper.GetDouble(format, "sample_rate"),
+                BitDepth = (int)JsonHelper.GetDouble(format, "bit_depth"),
+                BitRateKbps = (int)JsonHelper.GetDouble(format, "bit_rate")
+            };
+        }
+
+        /// <summary>Music Assistant's content/codec type as a display name; "" when it is unknown.</summary>
+        private static string Name(string type)
+        {
+            type = (type ?? "").Trim().ToLowerInvariant();
+            if (type.Length == 0 || type == "?" || type == "unknown") return "";
+            if (type.StartsWith("pcm")) return "PCM";
+            if (type == "m4a" || type == "mp4") return "";   // a container; the codec type names the real format
+            return type.ToUpperInvariant();
         }
     }
 

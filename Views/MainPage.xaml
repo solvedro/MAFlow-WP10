@@ -92,6 +92,9 @@
                             <!-- Signal path: codec and where it plays -->
                             <TextBlock x:Name="TvCodecBadge" Text="" FontSize="12" Foreground="#6E6E6E"
                                        HorizontalAlignment="Center" TextAlignment="Center" Margin="0,8,0,0"/>
+                            <!-- Where the sound goes, and in what format -->
+                            <TextBlock x:Name="TvOutputBadge" Text="" FontSize="12" Foreground="#6E6E6E"
+                                       TextTrimming="CharacterEllipsis" HorizontalAlignment="Center" TextAlignment="Center" Margin="0,2,0,0"/>
                         </StackPanel>
 
                         <!-- Progress Scrubber -->
@@ -174,6 +177,7 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <TextBox x:Name="TbSearch" Grid.Column="0" PlaceholderText="Search albums"
                                  InputScope="Search" Background="#161616" BorderBrush="#2A2A2A" Foreground="#F2F2F2"
@@ -185,6 +189,11 @@
                         <Button x:Name="BtnDoSearch" Grid.Column="2" Click="DoSearch_Click"
                                 Background="#1F1F1F" BorderThickness="0" Padding="12,8" Margin="4,0,0,0">
                             <FontIcon Glyph="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="#F2F2F2"/>
+                        </Button>
+                        <Button x:Name="BtnCoverFlow" Grid.Column="3" Click="ToggleCoverFlow_Click" Visibility="Collapsed"
+                                Background="#1F1F1F" BorderThickness="0" Padding="12,8" Margin="4,0,0,0"
+                                ToolTipService.ToolTip="Cover flow">
+                            <FontIcon Glyph="&#xE8A9;" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="#F2F2F2"/>
                         </Button>
                     </Grid>
 
@@ -675,6 +684,20 @@
 
                         <ToggleSwitch x:Name="ToggleLockScreenArt" Header="Album art on lock screen"
                                       IsOn="True" Foreground="#F2F2F2" Margin="0,0,0,12"/>
+
+                        <StackPanel x:Name="PanelExclusive" Visibility="Collapsed" Margin="0,0,0,12">
+                            <ToggleSwitch x:Name="ToggleExclusive" Header="Exclusive audio output" IsOn="False" Foreground="#F2F2F2" Toggled="ToggleExclusive_Toggled"/>
+                            <TextBlock Text="FLAC goes to the sound device untouched, at the stream's own sample rate and bit depth. While music plays, other sounds are silent on that device. Applies from the next song that starts."
+                                       FontSize="12" Foreground="#6E6E6E" TextWrapping="Wrap"/>
+                        </StackPanel>
+
+                        <StackPanel x:Name="PanelDacFormat" Visibility="Collapsed" Margin="0,0,0,12">
+                            <TextBlock Text="Hi-res output format" FontSize="15" FontWeight="SemiBold" Foreground="#F2F2F2"/>
+                            <TextBlock x:Name="TvDacCurrent" FontSize="12" Foreground="#A0A0A0" TextWrapping="Wrap" Margin="0,2,0,6"/>
+                            <Button x:Name="BtnDacFormat" Content="Change output format" Click="BtnDacFormat_Click" Foreground="#F2F2F2"/>
+                            <TextBlock Text="Sets the bit depth and sample rate sent to a USB DAC. Playback pauses briefly while the DAC switches. Interop-unlocked phones only."
+                                       FontSize="12" Foreground="#6E6E6E" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                        </StackPanel>
 
                         <ToggleSwitch x:Name="ToggleWireGuard" Header="WireGuard tunnel"
                                       IsOn="False" Foreground="#F2F2F2" Margin="0,0,0,8" Toggled="ToggleWireGuard_Toggled"/>

@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="15.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
   <PropertyGroup>
@@ -71,7 +71,8 @@
     <UseVSHostingProcess>false</UseVSHostingProcess>
     <ErrorReport>prompt</ErrorReport>
     <Prefer32Bit>true</Prefer32Bit>
-    <UseDotNetNativeToolchain>true</UseDotNetNativeToolchain>
+    <!-- Desktop MSIL, same as x64; see the Release|x64 note. ARM keeps .NET Native. -->
+    <UseDotNetNativeToolchain>false</UseDotNetNativeToolchain>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">
     <DebugSymbols>true</DebugSymbols>
@@ -93,7 +94,9 @@
     <PlatformTarget>x64</PlatformTarget>
     <UseVSHostingProcess>false</UseVSHostingProcess>
     <ErrorReport>prompt</ErrorReport>
-    <UseDotNetNativeToolchain>true</UseDotNetNativeToolchain>
+    <!-- Desktop: ship MSIL on CoreCLR. The .NET Native (AOT) x64 runtime of this
+         toolchain era fails to start on current Windows; MSIL runs fine. ARM keeps AOT. -->
+    <UseDotNetNativeToolchain>false</UseDotNetNativeToolchain>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="App.xaml.cs">
@@ -103,6 +106,10 @@
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="Services\MusicAssistantClient.cs" />
     <Compile Include="Services\ProviderIconStore.cs" />
+    <Compile Include="Services\AudioOutput.cs" />
+    <Compile Include="Services\Audio\DacFormat.cs" />
+    <Compile Include="Services\Audio\ExclusiveOutput.cs" />
+    <Compile Include="Services\Audio\FlacDecoder.cs" />
     <Compile Include="Services\SlimPlayer.cs" />
     <Compile Include="Services\SlimProtocol.cs" />
     <Compile Include="Services\WireGuard\WireGuardConfig.cs" />
@@ -128,6 +135,7 @@
     </AppxManifest>
   </ItemGroup>
   <ItemGroup>
+    <Content Include="regshim.dll" Condition="'$(Platform)' == 'ARM'" />
     <Content Include="Assets\SplashScreen.png" />
     <Content Include="Assets\SplashScreen.scale-200.png" />
     <Content Include="Assets\Square44x44Logo.png" />

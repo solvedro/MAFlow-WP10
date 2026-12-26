@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using MAFlow.Services.Audio;
 using MAFlow.Services.WireGuard;
 using Windows.Data.Xml.Dom;
 using Windows.Foundation;
@@ -62,6 +63,26 @@ namespace MAFlow.Services
         public int CurrentPositionMs =>
             (int)Math.Max(0, Math.Round((StreamOffsetSec + LocalSessionPositionSec) * 1000.0));
 
+        // Exclusive output (PCs only): FLAC is decoded here and sent to the device untouched,
+        // bypassing MediaPlayer and the Windows mixer.
+        private ExclusiveOutput _engine;
+        private static readonly HttpClient StreamHttp = new HttpClient { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
+
+        /// <summary>What exclusive output is sending to the device, e.g. "24-bit / 96 kHz"; empty otherwise.</summary>
+        public string ExclusiveFormat => _engine?.FormatText ?? "";
+        public bool IsExclusive => _engine != null;
+        /// <summary>Raised, on any thread, when exclusive playback starts or stops.</summary>
+        public event Action ExclusiveChanged;
+
+        /// <summary>The current stream's own sample rate and bit depth; 0 until known.</summary>
+        public int StreamRate { get; private set; }
+        public int StreamBits { get; private set; }
+        public bool StreamLossless { get; private set; }
+        /// <summary>The codec Music Assistant sends this phone: "FLAC", "PCM", "MP3", "AAC"; empty before a stream.</summary>
+        public string StreamCodec { get; private set; } = "";
+        /// <summary>Raised, on any thread, once the current stream's format is known.</summary>
+        public event Action StreamFormatKnown;
+
         private string _serverHost = "";
         private int _serverPort = DefaultSlimprotoPort;
 
@@ -107,6 +128,8 @@ namespace MAFlow.Services
             {
                 try
                 {
+                    var engine = _engine;
+                    if (engine != null) return engine.PositionSec;
                     if (_mediaPlayer != null && _mediaPlayer.PlaybackSession != null)
                         return Math.Max(0.0, _mediaPlayer.PlaybackSession.Position.TotalSeconds);
                 }
@@ -190,22 +213,14 @@ namespace MAFlow.Services
                     // The player sometimes stays paused after opening a stream that replaced a
                     // paused one, although Play was already asked for; ask again.
                     _ = EnsureStartedAsync(_activePlaybackItem);
-                    _ = SendStatEventAsync("STMs", _lastServerHeartbeat);
-                    StartPeriodicStat();
-
-                    var active = MusicAssistantClient.Instance.ActivePlayer;
-                    if (active != null)
+                    AnnounceStarted();
+                    if (StreamRate == 0 && _activeCustomStream is HttpBufferedRandomAccessStream buffered
+                        && buffered.TryReadFlacFormat(out int flacRate, out int flacBits))
                     {
-                        UpdateLockScreenMetadata(
-                            active.Title,
-                            active.Artist,
-                            active.Album,
-                            MusicAssistantClient.Instance.ResolveImageUrl(active.ImageUrl),
-                            true,
-                            active.Duration,
-                            CurrentPositionMs / 1000.0);
+                        StreamRate = flacRate;
+                        StreamBits = flacBits;
                     }
-                    _lastSmtcKey = "";
+                    if (StreamRate > 0) StreamFormatKnown?.Invoke();
                     _ = MusicAssistantClient.DispatchUiAsync(() => ApplyItemDisplayProperties(_activePlaybackItem));
                 };
 
@@ -791,6 +806,8 @@ namespace MAFlow.Services
                         float vol = Math.Max(0f, Math.Min(1f, rawGain / 65536.0f));
                         Volume = vol;
                         if (_mediaPlayer != null) _mediaPlayer.Volume = vol;
+                        var engine = _engine;
+                        if (engine != null) engine.Gain = vol;
                     }
                     break;
                 case "strm":
@@ -871,6 +888,18 @@ namespace MAFlow.Services
                 StopPlayback();
                 _streamCts = new CancellationTokenSource();
                 var ct = _streamCts.Token;
+
+                StreamLossless = formatChar == 'f' || formatChar == 'p';
+                StreamCodec = formatChar == 'f' ? "FLAC" : formatChar == 'p' ? "PCM" : formatChar == 'm' ? "MP3"
+                            : formatChar == 'a' ? "AAC" : formatChar == 'o' ? "OGG" : "";
+                StreamRate = formatChar == 'p' ? pcmRate : 0;
+                StreamBits = formatChar == 'p' ? pcmBits : 0;
+
+                if (formatChar == 'f' && ExclusiveOutput.Enabled && ExclusiveOutput.Allowed)
+                {
+                    StartExclusive(url, authHeader, ct);
+                    return;
+                }
 
                 if (_mediaPlayer == null) return;
                 _mediaPlayer.Volume = Volume;
@@ -974,6 +1003,7 @@ namespace MAFlow.Services
             try
             {
                 _mediaPlayer?.Pause();
+                _engine?.Pause();
                 IsPlaying = false;
                 if (_smtc != null) _smtc.PlaybackStatus = MediaPlaybackStatus.Paused;
             }
@@ -986,7 +1016,8 @@ namespace MAFlow.Services
             {
                 HasReachedTrackEnd = false;
                 _wantPlaying = true;
-                _mediaPlayer?.Play();
+                if (_engine != null) _engine.Resume();
+                else _mediaPlayer?.Play();
                 IsPlaying = true;
                 if (_smtc != null) _smtc.PlaybackStatus = MediaPlaybackStatus.Playing;
                 StartPeriodicStat();
@@ -1015,7 +1046,124 @@ namespace MAFlow.Services
 
             try { _activeCustomStream?.Dispose(); } catch { }
             _activeCustomStream = null;
+
+            var engine = _engine;
+            _engine = null;
+            if (engine != null)
+            {
+                try { engine.Dispose(); } catch { }
+                ExclusiveChanged?.Invoke();
+            }
             IsPlaying = false;
+        }
+
+        /// <summary>The work shared by every output once a stream is playing: tell the server, keep it posted, update the lock screen.</summary>
+        private void AnnounceStarted()
+        {
+            _ = SendStatEventAsync("STMs", _lastServerHeartbeat);
+            StartPeriodicStat();
+            var active = MusicAssistantClient.Instance.ActivePlayer;
+            if (active != null)
+            {
+                UpdateLockScreenMetadata(
+                    active.Title,
+                    active.Artist,
+                    active.Album,
+                    MusicAssistantClient.Instance.ResolveImageUrl(active.ImageUrl),
+                    true,
+                    active.Duration,
+                    CurrentPositionMs / 1000.0);
+            }
+            _lastSmtcKey = "";
+        }
+
+        private void StartExclusive(string url, string authHeader, CancellationToken ct)
+        {
+            var engine = new ExclusiveOutput { Gain = Volume };
+            _engine = engine;
+            _wantPlaying = true;
+            LogPlay("exclusive: opening");
+            engine.Changed += () =>
+            {
+                if (!ReferenceEquals(engine, _engine)) return;
+                IsPlaying = true;
+                HasReachedTrackEnd = false;
+                _consecutiveFailures = 0;
+                LastStreamDebug += " | Exclusive " + engine.FormatText;
+                LogPlay("exclusive: " + engine.FormatText);
+                if (engine.SourceRate > 0) { StreamRate = engine.SourceRate; StreamBits = engine.SourceBits; StreamFormatKnown?.Invoke(); }
+                if (!_wantPlaying) engine.Pause();
+                AnnounceStarted();
+                ExclusiveChanged?.Invoke();
+            };
+            engine.Finished += outcome =>
+            {
+                if (!ReferenceEquals(engine, _engine)) return;
+                if (outcome == ExclusiveOutput.Outcome.CouldNotStart)
+                {
+                    // The device would not take the stream exclusively: play it the normal way instead.
+                    LogPlay("exclusive could not start (" + engine.Error + "), shared output instead");
+                    _engine = null;
+                    try { engine.Dispose(); } catch { }
+                    ExclusiveChanged?.Invoke();
+                    if (ct.IsCancellationRequested || _mediaPlayer == null) return;
+                    var buffered = new HttpBufferedRandomAccessStream(url, authHeader, "audio/flac", ct);
+                    _activeCustomStream = buffered;
+                    SetPlaybackSource(MediaSource.CreateFromStream(buffered, "audio/flac"));
+                    return;
+                }
+                IsPlaying = false;
+                StopPeriodicStat();
+                if (outcome == ExclusiveOutput.Outcome.Ended)
+                {
+                    HasReachedTrackEnd = true;
+                    LogPlay($"ended at {CurrentPositionMs / 1000.0:0.0}s (exclusive)");
+                    _ = SendStatEventAsync("STMu", _lastServerHeartbeat);
+                }
+                else
+                {
+                    LastStreamError = $"{DateTime.Now:HH:mm:ss} exclusive: {engine.Error}";
+                    LogPlay("exclusive failed: " + engine.Error);
+                    _ = SendStatEventAsync("STMn", _lastServerHeartbeat);
+                }
+            };
+            engine.Start(token => OpenStreamAsync(url, authHeader, token));
+        }
+
+        /// <summary>Opens a stream from the server, through the WireGuard tunnel when it is in use.</summary>
+        private static async Task<Stream> OpenStreamAsync(string url, string authHeader, CancellationToken ct)
+        {
+            var uri = new Uri(url);
+            if (WireGuardManager.Instance.ShouldTunnel(uri.Host))
+            {
+                var resp = await WireGuardManager.Instance.OpenHttpStreamAsync(url, authHeader, null, ct);
+                if (resp.StatusCode < 200 || resp.StatusCode >= 300)
+                {
+                    resp.Dispose();
+                    throw new IOException("HTTP " + resp.StatusCode);
+                }
+                return resp.BodyStream;
+            }
+            var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            if (!string.IsNullOrEmpty(authHeader)) request.Headers.TryAddWithoutValidation("Authorization", authHeader);
+            var response = await StreamHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            response.EnsureSuccessStatusCode();
+            return await response.Content.ReadAsStreamAsync();
+        }
+
+        /// <summary>
+        /// Restarts the current stream after letting the device go idle, so a sound-device format that
+        /// was just written takes effect: Windows reads the format again only when the device is reopened.
+        /// Returns false when nothing is playing here (the next stream picks the format up anyway).
+        /// </summary>
+        public async Task<bool> ReapplyFormatAsync(int idleGapMs = 1500)
+        {
+            if (_engine != null || !IsPlaying || _mediaPlayer?.Source == null) return false;
+            int positionSec = (int)Math.Round(CurrentPositionMs / 1000.0);
+            StopPlayback();
+            await Task.Delay(idleGapMs);
+            MusicAssistantClient.Instance.Seek(positionSec, PlayerId);
+            return true;
         }
 
         private void StartPeriodicStat()
@@ -1201,6 +1349,27 @@ namespace MAFlow.Services
 
     internal sealed class HttpBufferedRandomAccessStream : IRandomAccessStreamWithContentType
     {
+        /// <summary>
+        /// Reads the sample rate and bit depth from the FLAC STREAMINFO block at the start of the
+        /// stream, once those first bytes have arrived.
+        /// </summary>
+        public bool TryReadFlacFormat(out int rate, out int bits)
+        {
+            rate = 0; bits = 0;
+            lock (_lock)
+            {
+                if (_buffer.Length < 22) return false;
+                if (!_buffer.TryGetBuffer(out ArraySegment<byte> segment)) return false;
+                var b = segment.Array;
+                if (b[0] != (byte)'f' || b[1] != (byte)'L' || b[2] != (byte)'a' || b[3] != (byte)'C') return false;
+                // fLaC, 4-byte block header, then STREAMINFO: block sizes (4), frame sizes (6),
+                // 20 bits sample rate, 3 bits channels-1, 5 bits bits-per-sample-1.
+                rate = (b[18] << 12) | (b[19] << 4) | (b[20] >> 4);
+                bits = (((b[20] & 1) << 4) | (b[21] >> 4)) + 1;
+                return rate > 0;
+            }
+        }
+
         private readonly string _url;
         private readonly string _auth;
         private readonly CancellationToken _ct;

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using MAFlow.Models;
 using Windows.Data.Json;
 using Xunit;
@@ -212,6 +212,61 @@ namespace MAFlow.Tests
             var playingTrack = new Player { State = "playing", IsPlaying = true, ElapsedTime = 240.0, Duration = 240.0 };
             Assert.False(playingTrack.ShouldRestartOnPlay(localMediaEnded: false));
             Assert.True(playingTrack.ShouldRestartOnPlay(localMediaEnded: true));
+        }
+
+        [Fact]
+        public void AudioFormatInfo_PrefersStreamDetailsAndDescribesHiRes()
+        {
+            var item = JsonObject.Parse(@"{
+                ""queue_item_id"": ""q1"",
+                ""streamdetails"": { ""audio_format"": { ""content_type"": ""flac"", ""sample_rate"": 96000, ""bit_depth"": 24, ""bit_rate"": 2751 } },
+                ""media_item"": { ""provider_mappings"": [ { ""audio_format"": { ""content_type"": ""mp3"", ""sample_rate"": 44100, ""bit_depth"": 16 } } ] }
+            }");
+
+            var format = AudioFormatInfo.FromQueueItem(item);
+
+            Assert.Equal("FLAC", format.Codec);
+            Assert.Equal(96000, format.SampleRate);
+            Assert.Equal(24, format.BitDepth);
+            Assert.Equal("FLAC \u00B7 24-bit / 96 kHz \u00B7 2751 kbps", format.Describe());
+        }
+
+        [Fact]
+        public void AudioFormatInfo_FallsBackToTheFileAndHidesBitDepthForLossy()
+        {
+            var item = JsonObject.Parse(@"{
+                ""media_item"": { ""provider_mappings"": [
+                    { ""audio_format"": { ""content_type"": ""?"" } },
+                    { ""audio_format"": { ""content_type"": ""mp3"", ""sample_rate"": 44100, ""bit_depth"": 16, ""bit_rate"": 320 } } ] }
+            }");
+
+            var format = AudioFormatInfo.FromQueueItem(item);
+
+            Assert.Equal("MP3 \u00B7 44.1 kHz \u00B7 320 kbps", format.Describe());
+        }
+
+        [Fact]
+        public void AudioFormatInfo_UsesCodecTypeInsideAnM4aContainer()
+        {
+            var item = JsonObject.Parse(@"{
+                ""streamdetails"": { ""audio_format"": { ""content_type"": ""m4a"", ""codec_type"": ""alac"", ""sample_rate"": 44100, ""bit_depth"": 16 } }
+            }");
+
+            Assert.Equal("ALAC \u00B7 16-bit / 44.1 kHz", AudioFormatInfo.FromQueueItem(item).Describe());
+            Assert.Null(AudioFormatInfo.FromQueueItem(JsonObject.Parse(@"{ ""name"": ""no format"" }")));
+        }
+
+        [Fact]
+        public void MergeQueueData_KeepsFormatForSameTrackAndClearsItForANewOne()
+        {
+            var player = new Player { CurrentQueueItemId = "q1",
+                SourceFormat = new AudioFormatInfo { Codec = "FLAC", SampleRate = 96000, BitDepth = 24 } };
+
+            var sameTrack = player.MergeQueueData(JsonObject.Parse(@"{ ""current_item"": { ""queue_item_id"": ""q1"" } }"));
+            Assert.Equal(96000, sameTrack.SourceFormat.SampleRate);
+
+            var newTrack = player.MergeQueueData(JsonObject.Parse(@"{ ""current_item"": { ""queue_item_id"": ""q2"" } }"));
+            Assert.Null(newTrack.SourceFormat);
         }
     }
 }
