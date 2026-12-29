@@ -95,6 +95,14 @@
                             <!-- Where the sound goes, and in what format -->
                             <TextBlock x:Name="TvOutputBadge" Text="" FontSize="12" Foreground="#6E6E6E"
                                        TextTrimming="CharacterEllipsis" HorizontalAlignment="Center" TextAlignment="Center" Margin="0,2,0,0"/>
+                            <!-- Hi-res check (Settings > Hi-res check button) -->
+                            <Button x:Name="BtnHiresCheck" Click="HiresCheck_Click" Visibility="Collapsed" HorizontalAlignment="Center"
+                                    Background="#1F1F1F" BorderThickness="0" Padding="12,6" Margin="0,8,0,0">
+                                <StackPanel Orientation="Horizontal">
+                                    <FontIcon Glyph="&#xE9D9;" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="#A0A0A0"/>
+                                    <TextBlock x:Name="TvHiresCheck" Text="Check hi-res" FontSize="12" Foreground="#F2F2F2" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
                         </StackPanel>
 
                         <!-- Progress Scrubber -->
@@ -691,12 +699,93 @@
                                        FontSize="12" Foreground="#6E6E6E" TextWrapping="Wrap"/>
                         </StackPanel>
 
+                        <StackPanel x:Name="PanelLdacCast" Visibility="Collapsed" Margin="0,0,0,12">
+                            <ToggleSwitch x:Name="ToggleLdacCast" Header="Send to LdacCast (Bluetooth LDAC)" IsOn="False" Foreground="#F2F2F2" Toggled="ToggleLdacCast_Toggled"/>
+                            <TextBlock x:Name="TvLdacCastNote" Text="FLAC goes to the LdacCast program on this PC, which streams it to your headphones over the USB Bluetooth adapter. Nothing plays from the PC's own speakers. Start LdacCast first. Applies from the next song that starts. Needs FLAC as the stream codec."
+                                       FontSize="12" Foreground="#6E6E6E" TextWrapping="Wrap"/>
+                            <!-- Phone: the LDAC engine runs inside MAFlow, on a USB Bluetooth adapter switched to WinUSB -->
+                            <TextBlock FontSize="12" Foreground="#A0A0A0" TextWrapping="Wrap" Margin="0,6,0,0"><Run Text="Check the volume first." FontWeight="SemiBold"/><Run Text=" LDAC has its own volume, separate from the phone's volume buttons, and can be much louder than you expect. The first time, start a song with the headphones away from your ears, then set the volume."/></TextBlock>
+                            <StackPanel x:Name="PanelLdacPhone" Visibility="Collapsed" Margin="0,8,0,0">
+                                <TextBlock Text="USB Bluetooth adapter" FontSize="12" Foreground="#A0A0A0"/>
+                                <TextBlock x:Name="TvLdacAdapter" Text="" FontSize="13" Foreground="#F2F2F2" TextWrapping="Wrap" Margin="0,2,0,8"/>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                    <Button x:Name="BtnLdacWinUsb" Content="Use for LDAC" Click="LdacWinUsb_Click" Margin="0,0,8,0"
+                                            Background="#2A2A2A" Foreground="#F2F2F2" BorderThickness="0" Padding="12,4" FontSize="13"/>
+                                    <Button x:Name="BtnLdacBluetooth" Content="Give back to Bluetooth" Click="LdacBluetooth_Click"
+                                            Background="#2A2A2A" Foreground="#F2F2F2" BorderThickness="0" Padding="12,4" FontSize="13"/>
+                                </StackPanel>
+                                <TextBlock Text="A switch applies the next time the adapter is plugged in. Needs an interop-unlocked phone."
+                                           FontSize="12" Foreground="#6E6E6E" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                                <Grid Margin="0,0,0,4">
+                                    <TextBlock Text="Headphones" FontSize="12" Foreground="#A0A0A0" VerticalAlignment="Center"/>
+                                    <Button x:Name="BtnLdacPair" Content="Search" Click="LdacPair_Click" HorizontalAlignment="Right"
+                                            Background="#2A2A2A" Foreground="#F2F2F2" BorderThickness="0" Padding="12,4" FontSize="13"/>
+                                </Grid>
+                                <TextBlock x:Name="TvLdacStatus" Text="" FontSize="13" Foreground="#F2F2F2" TextWrapping="Wrap" Margin="0,2,0,4"/>
+                                <!-- Paired headphones: connect to one, or unpair it -->
+                                <TextBlock x:Name="TvLdacPairedHeader" Text="Paired" FontSize="12" Foreground="#A0A0A0" Visibility="Collapsed" Margin="0,4,0,4"/>
+                                <ItemsControl x:Name="ListLdacPaired" Visibility="Collapsed" Margin="0,0,0,8">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid Background="#161616" Padding="8,6" Margin="0,0,0,4">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Title}" FontSize="15" Foreground="#F2F2F2" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="{Binding Detail}" FontSize="12" Foreground="#6E6E6E"/>
+                                                </StackPanel>
+                                                <Button Grid.Column="1" Content="Connect" Tag="{Binding Address}" Click="LdacPairedConnect_Click"
+                                                        IsEnabled="{Binding CanConnect}" Margin="8,0,0,0"
+                                                        Background="#2A2A2A" Foreground="#F2F2F2" BorderThickness="0" Padding="12,4" FontSize="13"/>
+                                                <Button Grid.Column="2" Content="Unpair" Tag="{Binding Address}" Click="LdacPairedForget_Click" Margin="8,0,0,0"
+                                                        Background="#2A2A2A" Foreground="#F2F2F2" BorderThickness="0" Padding="12,4" FontSize="13"/>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <!-- Devices found while searching; tap one to connect -->
+                                <ListView x:Name="ListLdacDevices" SelectionMode="None" IsItemClickEnabled="True" ItemClick="LdacDevice_Click"
+                                          Visibility="Collapsed" Margin="0,0,0,4">
+                                    <ListView.ItemContainerStyle>
+                                        <Style TargetType="ListViewItem">
+                                            <Setter Property="Padding" Value="0"/>
+                                            <Setter Property="MinHeight" Value="40"/>
+                                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                        </Style>
+                                    </ListView.ItemContainerStyle>
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Padding="8,6" Background="#161616">
+                                                <TextBlock Text="{Binding Title}" FontSize="15" Foreground="#F2F2F2"/>
+                                                <TextBlock Text="{Binding Detail}" FontSize="12" Foreground="#6E6E6E"/>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                                <TextBlock Text="Put the headphones in pairing mode, tap Search, then tap them in the list. MAFlow connects to them again by itself afterwards."
+                                           FontSize="12" Foreground="#6E6E6E" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                                <TextBlock x:Name="TvLdacVolume" Text="Volume" FontSize="12" Foreground="#A0A0A0"/>
+                                <Slider x:Name="SliderLdacVolume" Minimum="0" Maximum="100" StepFrequency="1" ValueChanged="SliderLdacVolume_ValueChanged" Margin="0,0,0,4"/>
+                                <TextBlock x:Name="TvLdacLog" Text="" FontFamily="Consolas" FontSize="12" Foreground="#6E6E6E" TextWrapping="Wrap" MaxLines="8" TextTrimming="None"/>
+                            </StackPanel>
+                        </StackPanel>
+
+                        <StackPanel Margin="0,0,0,16">
+                            <ToggleSwitch x:Name="ToggleHiresCheck" Header="Hi-res check button" IsOn="False" Foreground="#F2F2F2" Toggled="ToggleHiresCheck_Toggled"/>
+                            <TextBlock Text="Adds a Check hi-res button to Now Playing while this device plays FLAC. It tells real hi-res from audio upsampled from CD or 48 kHz sources, and real 24-bit from padded 16-bit."
+                                       FontSize="12" Foreground="#6E6E6E" TextWrapping="Wrap"/>
+                        </StackPanel>
+
                         <StackPanel x:Name="PanelDacFormat" Visibility="Collapsed" Margin="0,0,0,12">
                             <TextBlock Text="Hi-res output format" FontSize="15" FontWeight="SemiBold" Foreground="#F2F2F2"/>
                             <TextBlock x:Name="TvDacCurrent" FontSize="12" Foreground="#A0A0A0" TextWrapping="Wrap" Margin="0,2,0,6"/>
                             <Button x:Name="BtnDacFormat" Content="Change output format" Click="BtnDacFormat_Click" Foreground="#F2F2F2"/>
                             <TextBlock Text="Sets the bit depth and sample rate sent to a USB DAC. Playback pauses briefly while the DAC switches. Interop-unlocked phones only."
                                        FontSize="12" Foreground="#6E6E6E" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                            <TextBlock FontSize="12" Foreground="#A0A0A0" TextWrapping="Wrap" Margin="0,6,0,0"><Run Text="Check the volume first." FontWeight="SemiBold"/><Run Text=" A USB DAC can be much louder than the phone's own headphone output at the same setting. The first time, start a song with the headphones away from your ears, then set the volume."/></TextBlock>
                         </StackPanel>
 
                         <ToggleSwitch x:Name="ToggleWireGuard" Header="WireGuard tunnel"

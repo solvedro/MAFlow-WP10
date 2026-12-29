@@ -4,9 +4,16 @@ A [Music Assistant](https://music-assistant.io) client for Windows 10 Mobile. It
 
 Built and tested on a Lumia 950 XL (ARM, Windows 10 Mobile build 15063–15254).
 
+> [!WARNING]
+> **Protect your hearing.** A USB DAC can be much louder than the phone's own headphone output at the same volume setting, and Bluetooth LDAC has its own volume in the app's settings, separate from the phone's volume buttons. Either can be much louder than you expect. Check the volume before you put on headphones or earphones. If you are not sure how loud they will be, the first time you play through them keep them away from your ears: start a song, set a low volume, then put them on and raise it slowly.
+
 <p>
-  <img src="docs/screenshots/now-playing.png" width="200" alt="Now playing">
+  <img src="docs/screenshots/now-playing.png" width="200" alt="Now playing hi-res FLAC">
+  <img src="docs/screenshots/hires-check.png" width="200" alt="Hi-res stream check">
+  <img src="docs/screenshots/playlist.png" width="200" alt="Hi-res playlist">
   <img src="docs/screenshots/albums.png" width="200" alt="Album search">
+</p>
+<p>
   <img src="docs/screenshots/queue.png" width="200" alt="Queue">
   <img src="docs/screenshots/settings.png" width="200" alt="Settings">
 </p>
@@ -20,7 +27,9 @@ Built and tested on a Lumia 950 XL (ARM, Windows 10 Mobile build 15063–15254).
 - **Remote control** for any Music Assistant player: play, pause, seek, volume, shuffle, repeat, queue.
 - **Play on the phone**: the phone registers as a Squeezebox-style player (Slimproto), with FLAC (the default), uncompressed PCM, MP3 or AAC streams, lock-screen artwork and the system media controls.
 - **Hi-res audio**: the player accepts up to 192 kHz, so 24-bit / 96 kHz files arrive at their own rate. The now-playing screen shows each track's real format (from Music Assistant), whether it reaches this device unchanged or converted, and the output device with the format it is receiving.
+- **Hi-res check** (optional, in settings): a button on the now-playing screen that analyses the stream and tells whether the song is genuine hi-res or upsampled from CD or 48 kHz audio.
 - **USB DAC format** (interop-unlocked phones): in settings, and optionally as a prompt while a track plays, set a USB DAC's output format to the track's own bit depth and sample rate. The change applies without unplugging the DAC.
+- **Bluetooth LDAC**: FLAC goes to LDAC headphones at up to 24-bit / 96 kHz, through a USB Bluetooth adapter on the phone (interop-unlocked) or through the LdacCast program on a PC. Search, pairing, connect, unpair and a separate volume are in settings, and playback continues with the screen off. See [LDAC over a USB Bluetooth adapter](#ldac-over-a-usb-bluetooth-adapter).
 - **Exclusive output on a PC**: where Windows allows it, FLAC goes to the sound device untouched at the file's own format, bypassing the system mixer. Windows 10 Mobile does not allow exclusive mode.
 - **Library and search** across albums, artists, songs and playlists, with the logo of the provider each item comes from (needs Music Assistant 2.10 or newer).
 - **Cover flow** when the phone is held in landscape; on a PC, a button in the albums search bar switches it on and off.
@@ -52,6 +61,21 @@ The package is signed with a self-signed development certificate, so it only ins
 2. Right-click `Add-AppDevPackage.ps1` → **Run with PowerShell** and accept the administrator prompt. It trusts the bundled certificate, installs the dependencies and installs the app.
 3. MAFlow appears in the Start menu. To use exclusive output, choose FLAC as the output codec and turn on **Exclusive audio output** in settings.
 
+## LDAC over a USB Bluetooth adapter
+
+On an **interop-unlocked phone**, MAFlow streams FLAC as LDAC (44.1, 48 or 96 kHz, up to 24-bit) to Bluetooth headphones through an external USB Bluetooth adapter on a USB-C hub. It does not use the phone's built-in Bluetooth, which is Qualcomm's and has a closed driver and fixed codecs.
+
+1. In settings, turn on **LDAC through a USB Bluetooth adapter** and tap **Use for LDAC**. This switches the adapter from the Bluetooth driver to WinUSB; replug it to apply. **Give back to Bluetooth** switches it back.
+2. Put the headphones in pairing mode, tap **Search** and pick them from the list. Paired headphones are listed with **Connect** and **Unpair**.
+3. Choose FLAC as the stream codec. Only FLAC takes this path; other codecs play through the phone as before.
+4. Set the LDAC volume in the same panel. It is separate from the phone's volume buttons and starts at 50 %.
+
+Only the ASUS USB-BT500 (Realtek RTL8761BU) is supported now. The engine (`ldaccast_phone.dll`, BTstack and libldac, built from the separate LdacCast project) and the Realtek firmware are **not in this repository or in the release packages**: BTstack's licence does not allow it, and the firmware is Realtek's. `native\build.cmd` builds both into the project when LdacCast is checked out next to it; without them the LDAC section does not appear. Adding another adapter is described in the [PlxFlow README](https://github.com/solvedro/PlxFlow-WP10#ldac-over-a-usb-bluetooth-adapter), which uses the same engine.
+
+The headphones keep one pairing per adapter, so after pairing in another app (PlxFlow, or LdacCast on a PC) pair them again here. Only one app can use the adapter at a time.
+
+On a **PC**, the same switch sends FLAC to the LdacCast program at `127.0.0.1:48100`, which drives the adapter there.
+
 ## The WireGuard tunnel
 
 The tunnel is a userspace implementation written for this app (Noise handshake, ChaCha20-Poly1305, a minimal TCP/IP stack), because Windows 10 Mobile has no WireGuard client. It carries only MAFlow's own traffic to addresses inside the config's `AllowedIPs`. It has not been audited; treat it as a convenience for a home music server, not as a general-purpose VPN.
@@ -73,7 +97,7 @@ A desktop (x64) release package is built with
 `MSBuild MAFlow.csproj /t:Restore;Rebuild /p:Configuration=Release;Platform=x64;AppxPackageDir=AppPackages\`.
 The desktop builds are MSIL rather than .NET Native: the .NET Native x64 runtime of this toolchain does not start on current Windows. ARM keeps .NET Native.
 
-The native registry helper behind the USB DAC format feature is built from `native/regshim.c` (see `native/build.cmd`) into `regshim.dll`, which ships only in the ARM package.
+`native\build.cmd` builds the native registry helper `regshim.dll` (from `native/regshim.c`; it switches the USB DAC format and the Bluetooth adapter's driver) and, when the LdacCast project is next to this one, the LDAC engine and firmware. They ship only in the ARM package; the engine and firmware are ignored by git.
 
 `CLAUDE.md` describes the architecture.
 

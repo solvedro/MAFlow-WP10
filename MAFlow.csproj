@@ -107,9 +107,13 @@
     <Compile Include="Services\MusicAssistantClient.cs" />
     <Compile Include="Services\ProviderIconStore.cs" />
     <Compile Include="Services\AudioOutput.cs" />
+    <Compile Include="Services\ChunkBuffer.cs" />
+    <Compile Include="Services\Audio\BluetoothDongle.cs" />
     <Compile Include="Services\Audio\DacFormat.cs" />
     <Compile Include="Services\Audio\ExclusiveOutput.cs" />
     <Compile Include="Services\Audio\FlacDecoder.cs" />
+    <Compile Include="Services\Audio\HiresCheck.cs" />
+    <Compile Include="Services\Audio\LdacPhone.cs" />
     <Compile Include="Services\SlimPlayer.cs" />
     <Compile Include="Services\SlimProtocol.cs" />
     <Compile Include="Services\WireGuard\WireGuardConfig.cs" />
@@ -136,6 +140,9 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="regshim.dll" Condition="'$(Platform)' == 'ARM'" />
+    <!-- LDAC through a USB Bluetooth adapter (native\build.cmd makes both; local only, not in git) -->
+    <Content Include="ldaccast_phone.dll" Condition="'$(Platform)' == 'ARM' And Exists('ldaccast_phone.dll')" />
+    <Content Include="LdacCast\rtl8761bu_fw" Condition="'$(Platform)' == 'ARM' And Exists('LdacCast\rtl8761bu_fw')" />
     <Content Include="Assets\SplashScreen.png" />
     <Content Include="Assets\SplashScreen.scale-200.png" />
     <Content Include="Assets\Square44x44Logo.png" />

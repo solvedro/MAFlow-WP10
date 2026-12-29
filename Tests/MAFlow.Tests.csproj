@@ -18,6 +18,9 @@
   <ItemGroup>
     <Compile Include="..\Models\Models.cs" Link="Production\Models.cs" />
     <Compile Include="..\Services\SlimProtocol.cs" Link="Production\SlimProtocol.cs" />
+    <Compile Include="..\Services\ChunkBuffer.cs" Link="Production\ChunkBuffer.cs" />
+    <Compile Include="..\Services\Audio\FlacDecoder.cs" Link="Production\FlacDecoder.cs" />
+    <Compile Include="..\Services\Audio\HiresCheck.cs" Link="Production\HiresCheck.cs" />
     <Compile Include="..\Services\WireGuard\WireGuardConfig.cs" Link="Production\WireGuardConfig.cs" />
     <Compile Include="..\Services\WireGuard\WireGuardCrypto.cs" Link="Production\WireGuardCrypto.cs" />
     <Compile Include="..\Services\WireGuard\WireGuardSession.cs" Link="Production\WireGuardSession.cs" />

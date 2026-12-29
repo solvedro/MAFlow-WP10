@@ -63,13 +63,26 @@ namespace MAFlow.Services
         public int CurrentPositionMs =>
             (int)Math.Max(0, Math.Round((StreamOffsetSec + LocalSessionPositionSec) * 1000.0));
 
-        // Exclusive output (PCs only): FLAC is decoded here and sent to the device untouched,
+        // Exclusive output (PCs) or LDAC (LdacCast on a PC, the USB adapter on the phone): FLAC is decoded here,
         // bypassing MediaPlayer and the Windows mixer.
         private ExclusiveOutput _engine;
         private static readonly HttpClient StreamHttp = new HttpClient { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
 
         /// <summary>What exclusive output is sending to the device, e.g. "24-bit / 96 kHz"; empty otherwise.</summary>
         public string ExclusiveFormat => _engine?.FormatText ?? "";
+
+        /// <summary>
+        /// The FLAC stream this device is playing, as received so far, and where playback is in it
+        /// (seconds from the start of that stream); null when the stream is not FLAC.
+        /// </summary>
+        public IByteSource ReceivedFlac(out double atSec)
+        {
+            atSec = LocalSessionPositionSec;
+            if (StreamCodec != "FLAC") return null;
+            var engine = _engine;
+            if (engine != null) return engine.Received;
+            return (_activeCustomStream as HttpBufferedRandomAccessStream)?.Received;
+        }
         public bool IsExclusive => _engine != null;
         /// <summary>Raised, on any thread, when exclusive playback starts or stops.</summary>
         public event Action ExclusiveChanged;
@@ -895,7 +908,7 @@ namespace MAFlow.Services
                 StreamRate = formatChar == 'p' ? pcmRate : 0;
                 StreamBits = formatChar == 'p' ? pcmBits : 0;
 
-                if (formatChar == 'f' && ExclusiveOutput.Enabled && ExclusiveOutput.Allowed)
+                if (formatChar == 'f' && ExclusiveOutput.Active)
                 {
                     StartExclusive(url, authHeader, ct);
                     return;
@@ -1353,14 +1366,32 @@ namespace MAFlow.Services
         /// Reads the sample rate and bit depth from the FLAC STREAMINFO block at the start of the
         /// stream, once those first bytes have arrived.
         /// </summary>
+        /// <summary>The bytes received so far, for the hi-res check; never waits for more.</summary>
+        public IByteSource Received => new ReceivedSoFar(this);
+
+        private sealed class ReceivedSoFar : IByteSource
+        {
+            private readonly HttpBufferedRandomAccessStream _s;
+            public ReceivedSoFar(HttpBufferedRandomAccessStream s) { _s = s; }
+            public long Available { get { lock (_s._lock) return _s._buffer.Length; } }
+            public int Read(long position, byte[] buffer, int offset, int count)
+            {
+                lock (_s._lock)
+                {
+                    if (_s._disposed) return 0;
+                    return _s._buffer.Read(position, buffer, offset, count);
+                }
+            }
+        }
+
         public bool TryReadFlacFormat(out int rate, out int bits)
         {
             rate = 0; bits = 0;
             lock (_lock)
             {
                 if (_buffer.Length < 22) return false;
-                if (!_buffer.TryGetBuffer(out ArraySegment<byte> segment)) return false;
-                var b = segment.Array;
+                var b = new byte[22];
+                _buffer.Read(0, b, 0, 22);
                 if (b[0] != (byte)'f' || b[1] != (byte)'L' || b[2] != (byte)'a' || b[3] != (byte)'C') return false;
                 // fLaC, 4-byte block header, then STREAMINFO: block sizes (4), frame sizes (6),
                 // 20 bits sample rate, 3 bits channels-1, 5 bits bits-per-sample-1.
@@ -1373,7 +1404,7 @@ namespace MAFlow.Services
         private readonly string _url;
         private readonly string _auth;
         private readonly CancellationToken _ct;
-        private readonly MemoryStream _buffer = new MemoryStream();
+        private readonly ChunkBuffer _buffer = new ChunkBuffer();
         private readonly SemaphoreSlim _dataSignal = new SemaphoreSlim(0);
         private readonly object _lock = new object();
         private ulong _position;
@@ -1386,6 +1417,9 @@ namespace MAFlow.Services
         public bool CanWrite => false;
         public ulong Position => _position;
 
+        // 2 GB, under what a 32-bit reader can hold: about 50 minutes of 24-bit / 192 kHz FLAC.
+        private const ulong UnknownLength = int.MaxValue;
+
         public ulong Size
         {
             get
@@ -1394,7 +1428,11 @@ namespace MAFlow.Services
                 {
                     if (_contentLength > 0) return (ulong)_contentLength;
                     if (_completed) return (ulong)_buffer.Length;
-                    return (ulong)Math.Max(_buffer.Length + 1024 * 1024, 64 * 1024 * 1024);
+                    // Length not known yet (a stream encoded on the fly). The player takes the size it
+                    // reads first as the end of the file, so it must be past anything a song can reach:
+                    // 64 MB, the old value, is only 95 seconds of 24-bit / 192 kHz FLAC. The real end
+                    // comes from the download finishing (reads then return nothing).
+                    return UnknownLength;
                 }
             }
             set { }
@@ -1438,14 +1476,12 @@ namespace MAFlow.Services
                         byte[] chunk = new byte[16384];
                         while (!_ct.IsCancellationRequested && !_disposed)
                         {
+                            await WaitForRoomAsync();
                             int read = await resp.BodyStream.ReadAsync(chunk, 0, chunk.Length, _ct);
                             if (read <= 0) break;
                             lock (_lock)
                             {
-                                long prevPos = _buffer.Position;
-                                _buffer.Position = _buffer.Length;
-                                _buffer.Write(chunk, 0, read);
-                                _buffer.Position = prevPos;
+                                _buffer.Append(chunk, 0, read);
                                 BytesReceived = _buffer.Length;
                             }
                             try { _dataSignal.Release(); } catch { }
@@ -1474,14 +1510,12 @@ namespace MAFlow.Services
                             byte[] chunk = new byte[16384];
                             while (!_ct.IsCancellationRequested && !_disposed)
                             {
+                                await WaitForRoomAsync();
                                 int read = await net.ReadAsync(chunk, 0, chunk.Length, _ct);
                                 if (read <= 0) break;
                                 lock (_lock)
                                 {
-                                    long prevPos = _buffer.Position;
-                                    _buffer.Position = _buffer.Length;
-                                    _buffer.Write(chunk, 0, read);
-                                    _buffer.Position = prevPos;
+                                    _buffer.Append(chunk, 0, read);
                                     BytesReceived = _buffer.Length;
                                 }
                                 try { _dataSignal.Release(); } catch { }
@@ -1500,6 +1534,25 @@ namespace MAFlow.Services
                 lock (_lock) { _completed = true; got = _buffer.Length; }
                 LastFetch = $"{DateTime.Now:HH:mm:ss} {how}: {outcome}, {got} bytes received";
                 try { _dataSignal.Release(10); } catch { }
+            }
+        }
+
+        /// <summary>How far the download may run ahead of the player: about 45 s of 24-bit / 192 kHz FLAC.</summary>
+        private const long AheadLimit = 32L * 1024 * 1024;
+
+        /// <summary>
+        /// Holds the download back while it is far enough ahead of the player. Pulling a whole hi-res
+        /// song (200 MB) at full Wi-Fi speed starves the phone's other connections: commands to the
+        /// server time out (0x80072EE2) and the screen stalls on them.
+        /// </summary>
+        private async Task WaitForRoomAsync()
+        {
+            while (!_ct.IsCancellationRequested && !_disposed)
+            {
+                long ahead;
+                lock (_lock) ahead = _buffer.Length - (long)_position;
+                if (ahead < AheadLimit) return;
+                await Task.Delay(200, _ct);
             }
         }
 
@@ -1539,8 +1592,7 @@ namespace MAFlow.Services
                             uint maxCap = Math.Min(count, buffer.Capacity);
                             int toRead = (int)Math.Min(maxCap, (uint)avail);
                             byte[] tmp = new byte[toRead];
-                            _buffer.Position = (long)pos;
-                            int actual = _buffer.Read(tmp, 0, toRead);
+                            int actual = _buffer.Read((long)pos, tmp, 0, toRead);
                             _position += (ulong)actual;
                             tmp.CopyTo(0, buffer, 0, actual);
                             buffer.Length = (uint)actual;
@@ -1571,7 +1623,7 @@ namespace MAFlow.Services
             _disposed = true;
             lock (_lock) _completed = true;
             try { _dataSignal.Release(10); } catch { }
-            try { _buffer.Dispose(); } catch { }
+            lock (_lock) _buffer.Clear();
         }
     }
 }

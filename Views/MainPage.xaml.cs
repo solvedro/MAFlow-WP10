@@ -85,7 +85,7 @@ namespace MAFlow.Views
             AudioOutput.Start();
             var allowed = Services.Audio.ExclusiveOutput.CheckAllowedAsync();
             SlimPlayer.Instance.ExclusiveChanged += () => { var ignored = MusicAssistantClient.DispatchUiAsync(UpdateOutputBadge); };
-            SlimPlayer.Instance.StreamFormatKnown += () => { var ignored = MusicAssistantClient.DispatchUiAsync(() => { RefreshCodecLine(); MaybePromptDacFormat(); }); };
+            SlimPlayer.Instance.StreamFormatKnown += () => { var ignored = MusicAssistantClient.DispatchUiAsync(() => { RefreshCodecLine(); MaybePromptDacFormat(); UpdateHiresButton(_client.ActivePlayer); }); };
             WireSliderGestures();
             NpControlsStack.SizeChanged += (s, e) => LayoutNowPlaying();
 
@@ -453,6 +453,7 @@ namespace MAFlow.Views
             _showOutput = player.IsThisDevice;
             UpdateOutputBadge();
             TvCodecBadge.Text = CodecLine(player);
+            UpdateHiresButton(player);
 
             IconPlayPause.Glyph = player.IsPlaying ? "\uE769" : "\uE768";
             IconMiniPlayPause.Glyph = player.IsPlaying ? "\uE769" : "\uE768";
@@ -1548,14 +1549,266 @@ namespace MAFlow.Views
             // Exclusive output only where Windows lets an app take the device for itself: a PC, not a phone.
             PanelExclusive.Visibility = Services.Audio.ExclusiveOutput.Allowed ? Visibility.Visible : Visibility.Collapsed;
             ToggleExclusive.IsOn = Services.Audio.ExclusiveOutput.Enabled;
+            // LDAC: the LdacCast program on a PC, the engine in this app on the phone (ARM package).
+            bool desktop = Windows.System.Profile.AnalyticsInfo.VersionInfo.DeviceFamily == "Windows.Desktop";
+            PanelLdacCast.Visibility = desktop || Services.Audio.LdacPhone.Available ? Visibility.Visible : Visibility.Collapsed;
+            ToggleLdacCast.IsOn = Services.Audio.ExclusiveOutput.ToLdacCast;
+            ShowLdacPhone();
+            ToggleHiresCheck.IsOn = HiresCheckOn;
             UpdateDacPanel();
 
             SettingsOverlay.Visibility = Visibility.Visible;
         }
 
+        private const string HiresCheckSetting = "hires_check";
+        private static bool HiresCheckOn
+        {
+            get => ApplicationData.Current.LocalSettings.Values[HiresCheckSetting] is bool on && on;
+            set => ApplicationData.Current.LocalSettings.Values[HiresCheckSetting] = value;
+        }
+        private bool _hiresChecking;
+
+        /// <summary>Shown while this device is the player and the setting is on; a tap explains when there is nothing to check.</summary>
+        private void UpdateHiresButton(Player player)
+        {
+            bool show = HiresCheckOn && player != null && player.IsThisDevice;
+            BtnHiresCheck.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void ToggleHiresCheck_Toggled(object sender, RoutedEventArgs e)
+        {
+            HiresCheckOn = ToggleHiresCheck.IsOn;
+            UpdateHiresButton(_client.ActivePlayer);
+        }
+
+        private async void HiresCheck_Click(object sender, RoutedEventArgs e)
+        {
+            if (_hiresChecking) return;
+            var player = _client.ActivePlayer;
+            var slim = SlimPlayer.Instance;
+            string title = player == null || string.IsNullOrEmpty(player.Title) ? "Hi-res check" : player.Title;
+            string report;
+            var stream = slim.ReceivedFlac(out double atSec);
+            if (player == null || !player.IsThisDevice)
+                report = "The check reads the stream this device plays. Pick this device as the player first.";
+            else if (stream == null)
+                report = $"There is no FLAC stream on this device to read (stream: {(slim.StreamCodec.Length > 0 ? slim.StreamCodec : "none")}). " +
+                         "Start the song again, or set the player's output codec to FLAC in Music Assistant.";
+            else
+            {
+                var file = player.SourceFormat;
+                _hiresChecking = true;
+                TvHiresCheck.Text = "Checking…";
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                try { report = await Task.Run(() => Services.Audio.HiresCheck.Check(stream, atSec, file)); }
+                catch (Exception ex) { report = "The check failed: " + ex.GetType().Name + ": " + ex.Message; }
+                finally { _hiresChecking = false; TvHiresCheck.Text = "Check hi-res"; }
+                report += $"\nStream: {stream.Available / 1048576.0:0.0} MB received, at {atSec:0} s; took {watch.Elapsed.TotalSeconds:0.0} s.";
+            }
+            try
+            {
+                var text = new TextBlock { Text = report, TextWrapping = TextWrapping.Wrap, FontSize = 13, IsTextSelectionEnabled = true };
+                var dialog = new ContentDialog
+                {
+                    Title = title,
+                    Content = new ScrollViewer { Content = text, MaxHeight = 420 },
+                    PrimaryButtonText = "Close"
+                };
+                await dialog.ShowAsync();
+            }
+            catch (Exception)
+            {
+                // Another dialog is open: show the report where the button is instead.
+                TvOutputBadge.Text = report.Split('\n')[0];
+            }
+        }
+
         private void ToggleExclusive_Toggled(object sender, RoutedEventArgs e)
         {
             Services.Audio.ExclusiveOutput.Enabled = ToggleExclusive.IsOn;
+        }
+
+        private void ToggleLdacCast_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (Services.Audio.ExclusiveOutput.ToLdacCast == ToggleLdacCast.IsOn) return;    // set from the stored value
+            Services.Audio.ExclusiveOutput.ToLdacCast = ToggleLdacCast.IsOn;
+            if (!Services.Audio.LdacPhone.Available) return;
+            // Phone: power the adapter and connect to the headphones now, or switch it off (battery).
+            if (ToggleLdacCast.IsOn)
+            {
+                string error = Services.Audio.LdacPhone.Start();
+                if (error != null) TvLdacStatus.Text = error;
+            }
+            else Services.Audio.LdacPhone.Stop();
+            ShowLdacPhone();
+        }
+
+        // ---- LDAC on the phone: the USB Bluetooth adapter, pairing, volume ----
+
+        private DispatcherTimer _ldacTimer;
+
+        private void ShowLdacPhone()
+        {
+            bool phone = Services.Audio.LdacPhone.Available;
+            // the adapter, pairing and volume only matter while LDAC is on
+            PanelLdacPhone.Visibility = phone && ToggleLdacCast.IsOn ? Visibility.Visible : Visibility.Collapsed;
+            if (!phone) return;
+            ToggleLdacCast.Header = "LDAC through a USB Bluetooth adapter";
+            TvLdacCastNote.Text = "FLAC goes to your headphones as LDAC (up to 24-bit / 96 kHz) through a USB Bluetooth adapter on the hub, "
+                + "instead of the phone's own sound. Applies from the next song that starts.";
+            if (!ToggleLdacCast.IsOn) return;
+            try
+            {
+                var entries = Services.Audio.BluetoothDongle.Find();
+                TvLdacAdapter.Text = entries.Count == 0
+                    ? "ASUS USB-BT500 not seen yet: plug it in"
+                    : string.Join("\n", entries.Select(x => "ASUS USB-BT500: " + x.DriverText));
+                BtnLdacWinUsb.IsEnabled = entries.Any(x => !x.OnWinUsb);
+                BtnLdacBluetooth.IsEnabled = entries.Any(x => x.OnWinUsb);
+            }
+            catch (Exception ex)
+            {
+                TvLdacAdapter.Text = ex.Message;
+                BtnLdacWinUsb.IsEnabled = BtnLdacBluetooth.IsEnabled = false;
+            }
+            SliderLdacVolume.Value = Services.Audio.LdacPhone.Volume;
+            TvLdacVolume.Text = $"Volume {Services.Audio.LdacPhone.Volume}%";
+            UpdateLdacStatus();
+            if (_ldacTimer == null)
+            {
+                _ldacTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+                _ldacTimer.Tick += (s, e) =>
+                {
+                    if (SettingsOverlay.Visibility == Visibility.Visible) UpdateLdacStatus();
+                    else _ldacTimer.Stop();
+                };
+            }
+            _ldacTimer.Start();
+        }
+
+        private void UpdateLdacStatus()
+        {
+            string status = Services.Audio.LdacPhone.Read(out string log);
+            TvLdacStatus.Text = status;
+            var lines = log.TrimEnd('\n').Split('\n');
+            TvLdacLog.Text = string.Join("\n", lines.Skip(Math.Max(0, lines.Length - 8)));
+            UpdateLdacDevices(status);
+            UpdateLdacPaired();
+        }
+
+        public sealed class LdacPairedRow
+        {
+            public string Address { get; set; }
+            public string Title { get; set; }
+            public string Detail { get; set; }
+            public bool CanConnect { get; set; }
+        }
+
+        private string _ldacPairedKey = "";
+
+        private void UpdateLdacPaired()
+        {
+            var paired = Services.Audio.LdacPhone.PairedDevices();
+            string key = string.Join("|", paired.Select(p => p.Address + p.Name + p.Current + p.Connected));
+            if (key == _ldacPairedKey) return;      // unchanged: keep the buttons steady under the finger
+            _ldacPairedKey = key;
+            ListLdacPaired.ItemsSource = paired.Select(p => new LdacPairedRow
+            {
+                Address = p.Address,
+                Title = string.IsNullOrEmpty(p.Name) ? p.Address : p.Name,
+                Detail = (string.IsNullOrEmpty(p.Name) ? "" : p.Address + " · ")
+                    + (p.Connected ? "connected" : p.Current ? "in use, connecting" : "paired"),
+                CanConnect = !p.Current,
+            }).ToList();
+            var visible = paired.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ListLdacPaired.Visibility = TvLdacPairedHeader.Visibility = visible;
+        }
+
+        private void LdacPairedConnect_Click(object sender, RoutedEventArgs e)
+        {
+            if (!((sender as Button)?.Tag is string address)) return;
+            Services.Audio.LdacPhone.Connect(address);
+            TvLdacStatus.Text = "connecting";
+        }
+
+        private void LdacPairedForget_Click(object sender, RoutedEventArgs e)
+        {
+            if (!((sender as Button)?.Tag is string address)) return;
+            Services.Audio.LdacPhone.Forget(address);
+            _ldacPairedKey = "";
+        }
+
+        public sealed class LdacDeviceRow
+        {
+            public string Address { get; set; }
+            public string Title { get; set; }
+            public string Detail { get; set; }
+        }
+
+        private string _ldacDeviceKey = "";
+
+        // While searching, every device the adapter sees, headphones and speakers first.
+        private void UpdateLdacDevices(string status)
+        {
+            bool searching = status.StartsWith("looking for", StringComparison.OrdinalIgnoreCase);
+            var devices = searching ? Services.Audio.LdacPhone.Devices() : new List<Services.Audio.LdacPhone.Device>();
+            // Paired devices are in the Paired list (with Connect and Unpair); the search list is for new ones.
+            var paired = new HashSet<string>(Services.Audio.LdacPhone.PairedDevices().Select(p => p.Address), StringComparer.OrdinalIgnoreCase);
+            devices = devices.Where(d => !paired.Contains(d.Address)).ToList();
+            string key = string.Join("|", devices.Select(d => d.Address + d.Name));
+            if (key == _ldacDeviceKey) return;      // unchanged: keep the list (and the tap) steady
+            _ldacDeviceKey = key;
+            ListLdacDevices.ItemsSource = devices.Select(d => new LdacDeviceRow
+            {
+                Address = d.Address,
+                Title = string.IsNullOrEmpty(d.Name) ? "(no name)" : d.Name,
+                Detail = d.Address + (d.Audio ? " · headphones or speaker" : ""),
+            }).ToList();
+            ListLdacDevices.Visibility = devices.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void LdacDevice_Click(object sender, ItemClickEventArgs e)
+        {
+            if (!(e.ClickedItem is LdacDeviceRow row)) return;
+            Services.Audio.LdacPhone.Connect(row.Address, row.Title == "(no name)" ? null : row.Title);
+            TvLdacStatus.Text = "connecting to " + row.Title;
+            _ldacDeviceKey = "";
+            ListLdacDevices.ItemsSource = null;
+            ListLdacDevices.Visibility = Visibility.Collapsed;
+        }
+
+        private void LdacWinUsb_Click(object sender, RoutedEventArgs e) => SwitchLdacAdapter(true);
+        private void LdacBluetooth_Click(object sender, RoutedEventArgs e) => SwitchLdacAdapter(false);
+
+        private void SwitchLdacAdapter(bool toWinUsb)
+        {
+            try
+            {
+                if (!toWinUsb) Services.Audio.LdacPhone.Stop();
+                string error = null;
+                foreach (var entry in Services.Audio.BluetoothDongle.Find())
+                    error = error ?? Services.Audio.BluetoothDongle.Switch(entry, toWinUsb);
+                ShowLdacPhone();
+                TvLdacStatus.Text = error ?? "Done. Unplug the adapter and plug it in again.";
+            }
+            catch (Exception ex)
+            {
+                TvLdacStatus.Text = ex.Message;
+            }
+        }
+
+        private void LdacPair_Click(object sender, RoutedEventArgs e)
+        {
+            Services.Audio.LdacPhone.Pair();
+            UpdateLdacStatus();
+        }
+
+        private void SliderLdacVolume_ValueChanged(object sender, Windows.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+        {
+            int percent = (int)Math.Round(e.NewValue);
+            if (percent == Services.Audio.LdacPhone.Volume) return;
+            Services.Audio.LdacPhone.Volume = percent;
+            if (TvLdacVolume != null) TvLdacVolume.Text = $"Volume {percent}%";
         }
 
         // ---- Hi-res DAC output format (interop-unlocked phones) ----

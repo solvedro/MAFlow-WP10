@@ -4,11 +4,20 @@ using System.Threading;
 
 namespace MAFlow.Services.Audio
 {
+    /// <summary>Bytes the decoder reads at any position; blocks until they are there.</summary>
+    public interface IByteSource
+    {
+        /// <summary>Bytes that can be read without waiting (the whole length for a file).</summary>
+        long Available { get; }
+        /// <returns>The bytes copied; 0 at the end of the file.</returns>
+        int Read(long position, byte[] buffer, int offset, int count);
+    }
+
     /// <summary>
     /// A file that may still be downloading: one side appends, the other reads at any position
     /// and waits for bytes that have not arrived yet.
     /// </summary>
-    public sealed class StreamBuffer
+    public sealed class StreamBuffer : IByteSource
     {
         private readonly object _gate = new object();
         private byte[] _data = new byte[1 << 20];
@@ -76,7 +85,7 @@ namespace MAFlow.Services.Audio
     /// </summary>
     public sealed class FlacDecoder
     {
-        private readonly StreamBuffer _src;
+        private readonly IByteSource _src;
         private readonly byte[] _buf = new byte[64 * 1024];
         private long _pos;          // file position of the byte after the buffered ones
         private int _bufLen, _bufPos;
@@ -99,7 +108,7 @@ namespace MAFlow.Services.Audio
         /// <summary>Position in the file, in samples, of the first sample of the frame last read.</summary>
         public long FrameSample { get; private set; }
 
-        public FlacDecoder(StreamBuffer source)
+        public FlacDecoder(IByteSource source)
         {
             _src = source;
         }

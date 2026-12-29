@@ -36,6 +36,20 @@ namespace MAFlow.Services.Audio
             set => ApplicationData.Current.LocalSettings.Values["exclusive_output"] = value;
         }
 
+        /// <summary>
+        /// Send FLAC to Bluetooth headphones as LDAC instead of the sound device: through the LdacCast
+        /// program on a PC, through the engine in this app and a USB Bluetooth adapter on the phone.
+        /// Kept across launches.
+        /// </summary>
+        public static bool ToLdacCast
+        {
+            get => ApplicationData.Current.LocalSettings.Values["ldaccast_output"] is bool on && on;
+            set => ApplicationData.Current.LocalSettings.Values["ldaccast_output"] = value;
+        }
+
+        /// <summary>Whether FLAC is played by this class at all, to a device or to LdacCast.</summary>
+        public static bool Active => ToLdacCast || (Enabled && Allowed);
+
         private static bool _watching;
 
         /// <summary>
@@ -100,18 +114,275 @@ namespace MAFlow.Services.Audio
         /// </summary>
         public void Start(Func<CancellationToken, Task<Stream>> open)
         {
+            ViaLdacCast = ToLdacCast;
             var ignored = FillAsync(open);
-            var thread = new Task(Run, TaskCreationOptions.LongRunning);
+            var thread = new Task(ViaLdacCast ? (Action)RunLdacCast : Run, TaskCreationOptions.LongRunning);
             thread.Start();
         }
 
-        public void Pause() => _paused = true;
+        /// <summary>True when this track goes to LDAC rather than a sound device.</summary>
+        public bool ViaLdacCast { get; private set; }
+
+        // ------------------------------------------------------- To LDAC
+
+        private const int LdacCastPort = 48100;
+        // What the LDAC side holds before the headphones play it; position and the end of a track allow for it.
+        private const double LdacCastLatencySec = 0.5;
+
+        /// <summary>Where the LDAC path's PCM goes: the LdacCast program (PC), or the engine in this app (phone).</summary>
+        private interface ILdacSink : IDisposable
+        {
+            /// <summary>False when the sink dropped this audio on purpose (an interrupt); go on.</summary>
+            bool Write(byte[] data, int count);
+        }
+
+        /// <summary>
+        /// The LdacCast program over 127.0.0.1: a 12-byte header ("LDC1", rate, channels, bits), then
+        /// little-endian PCM. LdacCast's buffer is small, so the socket paces the decoding.
+        /// </summary>
+        private sealed class SocketSink : ILdacSink
+        {
+            private readonly Windows.Networking.Sockets.StreamSocket _socket = new Windows.Networking.Sockets.StreamSocket();
+
+            public SocketSink(int rate, int channels, int bits)
+            {
+                var header = new byte[12];
+                header[0] = (byte)'L'; header[1] = (byte)'D'; header[2] = (byte)'C'; header[3] = (byte)'1';
+                BitConverter.GetBytes(rate).CopyTo(header, 4);
+                header[8] = (byte)channels;
+                header[9] = (byte)bits;
+                _socket.Control.NoDelay = true;
+                try
+                {
+                    _socket.ConnectAsync(new Windows.Networking.HostName("127.0.0.1"), LdacCastPort.ToString()).AsTask().GetAwaiter().GetResult();
+                    _socket.OutputStream.WriteAsync(header.AsBuffer()).AsTask().GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    _socket.Dispose();
+                    throw new InvalidOperationException("LdacCast is not running, or MAFlow is not allowed to reach it (" + ex.Message.Trim() + ")");
+                }
+            }
+
+            public bool Write(byte[] data, int count)
+            {
+                _socket.OutputStream.WriteAsync(data.AsBuffer(0, count)).AsTask().GetAwaiter().GetResult();
+                return true;
+            }
+
+            public void Dispose() => _socket.Dispose();
+        }
+
+        private sealed class PhoneSink : ILdacSink
+        {
+            private readonly LdacPhone.Feed _feed;
+            public PhoneSink(int rate, int channels, int bits) { _feed = new LdacPhone.Feed(rate, channels, bits); }
+            public bool Write(byte[] data, int count) => _feed.Write(data, count);
+            public void Dispose() => _feed.Dispose();
+        }
+
+        /// <summary>
+        /// On the phone, Windows keeps an app running with the screen off only while it plays through the
+        /// phone's own audio. The LDAC path plays nothing there, so this renders silence (shared mode, as
+        /// music) while the track plays; it stops while paused, like the other paths.
+        /// </summary>
+        private sealed class SilentKeepAlive : IDisposable
+        {
+            private readonly ExclusiveOutput _owner;
+            private volatile bool _done;
+
+            public SilentKeepAlive(ExclusiveOutput owner)
+            {
+                _owner = owner;
+                new Task(Run, TaskCreationOptions.LongRunning).Start();
+            }
+
+            private void Run()
+            {
+                IAudioClient client = null;
+                IAudioRenderClient render = null;
+                IntPtr mix = IntPtr.Zero;
+                try
+                {
+                    client = ActivateAsync().GetAwaiter().GetResult();
+                    SetMediaCategory(client);
+                    Marshal.ThrowExceptionForHR(client.GetMixFormat(out mix));
+                    Marshal.ThrowExceptionForHR(client.Initialize(0 /* shared */, 0, 5000000 /* 0.5 s */, 0, mix, IntPtr.Zero));
+                    Marshal.ThrowExceptionForHR(client.GetBufferSize(out uint bufferFrames));
+                    Marshal.ThrowExceptionForHR(client.GetService(new Guid("F294ACFC-3146-4483-A7BF-ADDCA7C260E2"), out object service));
+                    render = (IAudioRenderClient)service;
+                    bool running = false;
+                    while (!_done && !_owner._stop)
+                    {
+                        if (_owner._paused)
+                        {
+                            if (running) { client.Stop(); running = false; }
+                        }
+                        else
+                        {
+                            if (client.GetCurrentPadding(out uint padding) == 0 && bufferFrames > padding)
+                            {
+                                uint n = bufferFrames - padding;
+                                if (render.GetBuffer(n, out IntPtr _) == 0) render.ReleaseBuffer(n, 2 /* AUDCLNT_BUFFERFLAGS_SILENT */);
+                            }
+                            if (!running) { client.Start(); running = true; }
+                        }
+                        _owner._idle.Wait(100);
+                    }
+                    if (running) client.Stop();
+                }
+                catch { }   // without it playback still works, only not with the screen off
+                finally
+                {
+                    if (mix != IntPtr.Zero) Marshal.FreeCoTaskMem(mix);
+                    try { if (render != null) Marshal.FinalReleaseComObject(render); } catch { }
+                    try { if (client != null) Marshal.FinalReleaseComObject(client); } catch { }
+                }
+            }
+
+            public void Dispose() => _done = true;
+        }
+
+        private static ILdacSink OpenSink(int rate, int channels, int bits) =>
+            LdacPhone.Available ? new PhoneSink(rate, channels, bits) : (ILdacSink)new SocketSink(rate, channels, bits);
+
+        /// <summary>
+        /// Decodes the stream and sends it to LDAC. Pausing and seeking open the sink again, which drops
+        /// what it still holds; on the phone they also interrupt a write waiting for room.
+        /// </summary>
+        private void RunLdacCast()
+        {
+            ILdacSink sink = null;
+            SilentKeepAlive keepAlive = LdacPhone.Available ? new SilentKeepAlive(this) : null;
+            bool everStarted = false;
+            try
+            {
+                var decoder = new FlacDecoder(_source);
+                decoder.ReadHeader();
+                _rate = decoder.SampleRate;
+                SourceBits = decoder.BitsPerSample;
+                _totalFrames = decoder.TotalSamples;
+                int channels = decoder.Channels;
+                if (channels > 2) throw new NotSupportedException("LDAC takes mono or stereo music");
+                int bits = decoder.BitsPerSample <= 16 ? 16 : decoder.BitsPerSample <= 24 ? 24 : 32;
+                int shift = bits - decoder.BitsPerSample;
+                int bytesPerFrame = channels * bits / 8;
+
+                sink = OpenSink(_rate, channels, bits);
+                double khz = _rate / 1000.0;
+                FormatText = $"LDAC · {bits}-bit / {(khz == Math.Floor(khz) ? khz.ToString("0") : khz.ToString("0.0"))} kHz";
+                Changed?.Invoke();
+
+                byte[] pack = new byte[0];
+                long baseFrame = 0, written = 0, skip = 0;
+                bool pauseSeen = false;
+                long latencyFrames = (long)(LdacCastLatencySec * _rate);
+
+                while (!_stop)
+                {
+                    double seek = Interlocked.Exchange(ref _seekTo, -1);
+                    if (seek >= 0)
+                    {
+                        long target = (long)(seek * _rate);
+                        if (_totalFrames > 0) target = Math.Min(target, Math.Max(0, _totalFrames - 1));
+                        long frameStart = decoder.SeekToSample(target);
+                        skip = target - frameStart;
+                        baseFrame = target;
+                        written = 0;
+                        Interlocked.Exchange(ref _positionFrames, baseFrame);
+                        sink.Dispose();
+                        sink = null;
+                        sink = OpenSink(_rate, channels, bits);    // drops what was held from before
+                    }
+
+                    if (_paused)
+                    {
+                        // Stop at what was heard, not at what was sent: go back there, which also silences the headphones.
+                        if (!pauseSeen) { pauseSeen = true; Interlocked.Exchange(ref _seekTo, PositionSec); continue; }
+                        _idle.Wait(30);
+                        continue;
+                    }
+                    pauseSeen = false;
+
+                    if (!decoder.ReadFrame()) break;
+                    int count = decoder.BlockSize;
+                    int from = 0;
+                    if (skip > 0) { from = (int)Math.Min(skip, count); skip -= from; }
+                    int n = count - from;
+                    if (n <= 0) continue;
+
+                    if (pack.Length < n * bytesPerFrame) pack = new byte[count * bytesPerFrame];
+                    Pack(decoder.Samples, from, n, channels, bits, shift, pack, _gain);
+                    if (!sink.Write(pack, n * bytesPerFrame))
+                    {
+                        // Interrupted (pause, seek, stop). If that was handled already and the new feed got
+                        // the interrupt, reopen where we are rather than decode into a dead feed.
+                        Interlocked.CompareExchange(ref _seekTo, (baseFrame + written) / (double)_rate, -1);
+                        continue;
+                    }
+                    written += n;
+                    everStarted = true;
+                    Interlocked.Exchange(ref _positionFrames, baseFrame + Math.Max(0, written - latencyFrames));
+                }
+
+                // Let the headphones play what is still held before the next track starts.
+                for (int waited = 0; !_stop && waited < (int)(LdacCastLatencySec * 1000); waited += 20)
+                {
+                    _idle.Wait(20);
+                    Interlocked.Exchange(ref _positionFrames, baseFrame + Math.Max(0, written - latencyFrames + (long)(waited / 1000.0 * _rate)));
+                }
+                if (!_stop) Finished?.Invoke(Outcome.Ended);
+            }
+            catch (Exception ex)
+            {
+                Error = ex.GetType().Name + ": " + ex.Message;
+                if (!_stop) Finished?.Invoke(everStarted ? Outcome.FailedWhilePlaying : Outcome.CouldNotStart);
+            }
+            finally
+            {
+                _cancel.Cancel();
+                _source.Close();
+                sink?.Dispose();
+                keepAlive?.Dispose();
+            }
+        }
+
+        /// <summary>The FLAC bytes received so far; reads past them end instead of waiting.</summary>
+        public IByteSource Received => new ReceivedSoFar(_source);
+
+        private sealed class ReceivedSoFar : IByteSource
+        {
+            private readonly StreamBuffer _inner;
+            public ReceivedSoFar(StreamBuffer inner) { _inner = inner; }
+            public long Available => _inner.Available;
+            public int Read(long position, byte[] buffer, int offset, int count) =>
+                position >= _inner.Available ? 0 : _inner.Read(position, buffer, offset, count);
+        }
+
+        public void Pause()
+        {
+            _paused = true;
+            InterruptPhoneFeed();
+        }
+
         public void Resume() => _paused = false;
-        public void Seek(double seconds) => Interlocked.Exchange(ref _seekTo, Math.Max(0, seconds));
+
+        public void Seek(double seconds)
+        {
+            Interlocked.Exchange(ref _seekTo, Math.Max(0, seconds));
+            InterruptPhoneFeed();
+        }
+
+        // On the phone a write can wait for room (e.g. before the headphones connect); release it.
+        private void InterruptPhoneFeed()
+        {
+            if (ViaLdacCast && LdacPhone.Available) LdacPhone.Feed.Interrupt();
+        }
 
         public void Dispose()
         {
             _stop = true;
+            InterruptPhoneFeed();
             _cancel.Cancel();
             _source.Close();
         }

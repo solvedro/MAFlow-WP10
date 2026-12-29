@@ -18,3 +18,12 @@ BundleArtifacts/
 # Local tooling
 .claude/
 __pycache__/
+
+# Native build intermediates
+*.obj
+*.exp
+*.lib
+
+# LDAC engine and Realtek firmware: built locally by native\build.cmd, never published
+ldaccast_phone.dll
+LdacCast/

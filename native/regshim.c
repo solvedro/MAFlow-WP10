@@ -47,6 +47,20 @@ __declspec(dllexport) int __stdcall ShimEnumMachineValue(const unsigned short *s
     return (int)result;
 }
 
+__declspec(dllimport) long __stdcall RegEnumKeyExW(void *key, unsigned long index, unsigned short *name, unsigned long *nameLength, unsigned long *reserved, unsigned short *className, unsigned long *classLength, void *lastWrite);
+
+/* Reads the name of the subkey at one position of a key under HKEY_LOCAL_MACHINE. Returns the Windows
+   error code: 0 read, 259 no more subkeys. nameLength is in characters, in and out. */
+__declspec(dllexport) int __stdcall ShimEnumMachineSubKey(const unsigned short *subKey, int index, unsigned short *name, int *nameLength)
+{
+    void *key = 0;
+    long result = RegOpenKeyExW((void *)(unsigned long)0x80000002u, subKey, 0, 0x0008 /* enumerate subkeys */, &key);
+    if (result != 0) return (int)result;
+    result = RegEnumKeyExW(key, (unsigned long)index, name, (unsigned long *)nameLength, 0, 0, 0, 0);
+    RegCloseKey(key);
+    return (int)result;
+}
+
 typedef struct { unsigned long a; unsigned short b, c; unsigned char d[8]; } ShimGuid;
 __declspec(dllimport) long __stdcall CoCreateInstance(const ShimGuid *classId, void *outer, unsigned long context, const ShimGuid *interfaceId, void **object);
 
