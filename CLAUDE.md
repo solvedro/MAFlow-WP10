@@ -15,6 +15,7 @@ build.cmd            :: Restore + Release|ARM (.NET Native) -> AppPackages\MAFlo
 build_x64.cmd        :: Restore + Debug|x64, quick compile check on the desktop
 deploy.cmd           :: In-place update (keeps app settings; falls back to install) over USB (127.0.0.1) via WinAppDeployCmd
 deploy.cmd <ip> [pin]:: Same, over the network
+powershell -File release.ps1 [-Ref <tag>] [-ArmOnly] :: Release zips built from a clean worktree, so nothing git ignores (LDAC engine, firmware) ships
 ```
 
 Unit tests are a separate SDK-style net9.0 xUnit project and do run with the `dotnet` CLI:

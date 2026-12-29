@@ -90,6 +90,7 @@ The project is signed with `MAFlow_Dev.pfx`, which is not in the repository. Cre
 build.cmd                 :: Release|ARM package into AppPackages\
 build_x64.cmd             :: Debug|x64, quick compile check on the desktop
 deploy.cmd                :: update or install on a phone attached over USB
+powershell -File release.ps1  :: release zips (ARM and x64) from a clean copy, without the LDAC engine
 dotnet test Tests\MAFlow.Tests.csproj
 ```
 

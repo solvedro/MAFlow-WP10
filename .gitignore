@@ -27,3 +27,6 @@ __pycache__/
 # LDAC engine and Realtek firmware: built locally by native\build.cmd, never published
 ldaccast_phone.dll
 LdacCast/
+
+# Release zips and their build copies (release.ps1)
+release/
