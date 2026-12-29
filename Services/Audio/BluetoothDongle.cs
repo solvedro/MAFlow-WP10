@@ -6,14 +6,13 @@ using System.Text;
 namespace MAFlow.Services.Audio
 {
     /// <summary>
-    /// Switches the USB Bluetooth adapter (ASUS USB-BT500, Realtek RTL8761B) between Windows' own
+    /// Switches the USB Bluetooth adapter (ASUS USB-BT500 / Realtek RTL8761B, or a Broadcom BCM20702A0) between Windows' own
     /// Bluetooth driver (BTHUSB) and the generic WinUSB driver, which lets MAFlow's LDAC engine drive it.
     /// Writes the adapter's device key under HKLM\SYSTEM\CurrentControlSet\Enum\USB, so it needs an
     /// interop-unlocked phone. The new driver loads the next time the adapter is plugged in.
     /// </summary>
     public static class BluetoothDongle
     {
-        public const ushort Vid = 0x0B05, Pid = 0x190E;
         private const string BluetoothService = "BTHUSB";
         private const string WinUsbService = "WINUSB";
         private const string BluetoothClass = "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}";
@@ -34,6 +33,7 @@ namespace MAFlow.Services.Audio
 
         public sealed class Entry
         {
+            public string Name;      // the adapter's model, e.g. ASUS USB-BT500
             public string Key;       // registry path under HKLM
             public string Instance;  // serial number, e.g. 00E04C239987
             public string Service;
@@ -41,26 +41,36 @@ namespace MAFlow.Services.Audio
             public string DriverText => OnWinUsb ? "used for LDAC" : Service == BluetoothService ? "used by Windows Bluetooth" : Service ?? "no driver";
         }
 
-        private const string Root = @"SYSTEM\CurrentControlSet\Enum\USB\VID_0B05&PID_190E";
+        // The adapters the LDAC engine knows, by their USB IDs; Broadcom runs without a firmware file.
+        private static readonly string[,] Adapters =
+        {
+            { "ASUS USB-BT500", @"SYSTEM\CurrentControlSet\Enum\USB\VID_0B05&PID_190E" },
+            { "Broadcom BCM20702A0", @"SYSTEM\CurrentControlSet\Enum\USB\VID_0A5C&PID_21EC" },
+        };
 
-        /// <summary>Every time Windows has seen the adapter (one entry per serial number).</summary>
+        /// <summary>Every time Windows has seen one of the adapters (one entry per adapter and serial number).</summary>
         /// <exception cref="Exception">The Windows error, when the registry can't be read.</exception>
         public static List<Entry> Find()
         {
             var list = new List<Entry>();
+            for (int a = 0; a < Adapters.GetLength(0); a++) Find(Adapters[a, 0], Adapters[a, 1], list);
+            return list;
+        }
+
+        private static void Find(string adapter, string root, List<Entry> list)
+        {
             for (int index = 0; ; index++)
             {
                 var name = new char[256];
                 int length = name.Length;
-                int code = ShimEnumMachineSubKey(Root, index, name, ref length);
+                int code = ShimEnumMachineSubKey(root, index, name, ref length);
                 if (code == 259) break;                       // no more subkeys
                 if (code == 2 && index == 0) break;           // never plugged in
                 if (code != 0) throw new Exception(ErrorText("read the adapter's settings", code));
                 string instance = new string(name, 0, length);
-                string key = Root + "\\" + instance;
-                list.Add(new Entry { Key = key, Instance = instance, Service = ReadString(key, "Service") });
+                string key = root + "\\" + instance;
+                list.Add(new Entry { Name = adapter, Key = key, Instance = instance, Service = ReadString(key, "Service") });
             }
-            return list;
         }
 
         /// <summary>Points the adapter at WinUSB (true) or back at Windows' Bluetooth driver (false).

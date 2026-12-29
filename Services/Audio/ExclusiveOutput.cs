@@ -96,6 +96,13 @@ namespace MAFlow.Services.Audio
 
         /// <summary>What is being sent to the device, e.g. "24-bit / 96 kHz"; empty until it is open.</summary>
         public string FormatText { get; private set; } = "";
+
+        /// <summary>
+        /// LDAC only: what the headphones get, as the engine reports it, e.g. "LDAC · 24-bit / 96 kHz · 660 kbps";
+        /// empty until it reports (or an older LdacCast that does not). Changes raise <see cref="LinkChanged"/>.
+        /// </summary>
+        public string LinkText { get; private set; } = "";
+        public event Action LinkChanged;
         public string Error { get; private set; } = "";
         private volatile float _gain = 1f;
 
@@ -134,11 +141,14 @@ namespace MAFlow.Services.Audio
         {
             /// <summary>False when the sink dropped this audio on purpose (an interrupt); go on.</summary>
             bool Write(byte[] data, int count);
+            /// <summary>The LDAC rate (Hz) and bitrate (kbps) the headphones get now; false when not known.</summary>
+            bool Link(out int rate, out int kbps);
         }
 
         /// <summary>
         /// The LdacCast program over 127.0.0.1: a 12-byte header ("LDC1", rate, channels, bits), then
         /// little-endian PCM. LdacCast's buffer is small, so the socket paces the decoding.
+        /// LdacCast answers on the same socket with lines "LDAC &lt;rate Hz&gt; &lt;kbps&gt;" (0 0 while not streaming).
         /// </summary>
         private sealed class SocketSink : ILdacSink
         {
@@ -156,6 +166,7 @@ namespace MAFlow.Services.Audio
                 {
                     _socket.ConnectAsync(new Windows.Networking.HostName("127.0.0.1"), LdacCastPort.ToString()).AsTask().GetAwaiter().GetResult();
                     _socket.OutputStream.WriteAsync(header.AsBuffer()).AsTask().GetAwaiter().GetResult();
+                    var ignored = ReadLinkAsync();
                 }
                 catch (Exception ex)
                 {
@@ -170,6 +181,37 @@ namespace MAFlow.Services.Audio
                 return true;
             }
 
+            private volatile int _linkRate, _linkKbps;
+
+            public bool Link(out int rate, out int kbps)
+            {
+                rate = _linkRate;
+                kbps = _linkKbps;
+                return rate > 0;
+            }
+
+            private async Task ReadLinkAsync()
+            {
+                try
+                {
+                    using (var reader = new StreamReader(_socket.InputStream.AsStreamForRead(), System.Text.Encoding.ASCII))
+                    {
+                        string line;
+                        while ((line = await reader.ReadLineAsync().ConfigureAwait(false)) != null)
+                        {
+                            var parts = line.Split(' ');
+                            if (parts.Length == 3 && parts[0] == "LDAC"
+                                && int.TryParse(parts[1], out int rate) && int.TryParse(parts[2], out int kbps))
+                            {
+                                _linkKbps = kbps;
+                                _linkRate = rate;
+                            }
+                        }
+                    }
+                }
+                catch (Exception) { }   // the socket closed with the track
+            }
+
             public void Dispose() => _socket.Dispose();
         }
 
@@ -178,6 +220,7 @@ namespace MAFlow.Services.Audio
             private readonly LdacPhone.Feed _feed;
             public PhoneSink(int rate, int channels, int bits) { _feed = new LdacPhone.Feed(rate, channels, bits); }
             public bool Write(byte[] data, int count) => _feed.Write(data, count);
+            public bool Link(out int rate, out int kbps) => LdacPhone.Link(out rate, out kbps);
             public void Dispose() => _feed.Dispose();
         }
 
@@ -243,6 +286,22 @@ namespace MAFlow.Services.Audio
             public void Dispose() => _done = true;
         }
 
+        private static string Khz(int rate)
+        {
+            double khz = rate / 1000.0;
+            return khz == Math.Floor(khz) ? khz.ToString("0") : khz.ToString("0.0");
+        }
+
+        private void UpdateLink(ILdacSink sink, int bits)
+        {
+            string text = sink != null && sink.Link(out int rate, out int kbps)
+                ? $"LDAC · {bits}-bit / {Khz(rate)} kHz · {kbps} kbps"
+                : "";
+            if (text == LinkText) return;
+            LinkText = text;
+            LinkChanged?.Invoke();
+        }
+
         private static ILdacSink OpenSink(int rate, int channels, int bits) =>
             LdacPhone.Available ? new PhoneSink(rate, channels, bits) : (ILdacSink)new SocketSink(rate, channels, bits);
 
@@ -269,9 +328,11 @@ namespace MAFlow.Services.Audio
                 int bytesPerFrame = channels * bits / 8;
 
                 sink = OpenSink(_rate, channels, bits);
-                double khz = _rate / 1000.0;
-                FormatText = $"LDAC · {bits}-bit / {(khz == Math.Floor(khz) ? khz.ToString("0") : khz.ToString("0.0"))} kHz";
+                FormatText = $"LDAC · {bits}-bit / {Khz(_rate)} kHz";
                 Changed?.Invoke();
+                // LDAC carries up to 24 bits; LdacCast keeps the music's own depth below that
+                int linkBits = Math.Min(decoder.BitsPerSample, 24);
+                int linkTick = 0;
 
                 byte[] pack = new byte[0];
                 long baseFrame = 0, written = 0, skip = 0;
@@ -303,6 +364,8 @@ namespace MAFlow.Services.Audio
                         continue;
                     }
                     pauseSeen = false;
+
+                    if (++linkTick % 32 == 0) UpdateLink(sink, linkBits);
 
                     if (!decoder.ReadFrame()) break;
                     int count = decoder.BlockSize;

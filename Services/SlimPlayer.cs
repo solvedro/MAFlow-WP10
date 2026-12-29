@@ -70,6 +70,10 @@ namespace MAFlow.Services
 
         /// <summary>What exclusive output is sending to the device, e.g. "24-bit / 96 kHz"; empty otherwise.</summary>
         public string ExclusiveFormat => _engine?.FormatText ?? "";
+        /// <summary>True when the exclusive output goes to LDAC headphones rather than a sound device.</summary>
+        public bool ExclusiveToLdac => _engine?.ViaLdacCast ?? false;
+        /// <summary>LDAC only: what the headphones get, e.g. "LDAC · 24-bit / 96 kHz · 660 kbps"; empty until known.</summary>
+        public string ExclusiveLink => _engine?.LinkText ?? "";
 
         /// <summary>
         /// The FLAC stream this device is playing, as received so far, and where playback is in it
@@ -1108,6 +1112,10 @@ namespace MAFlow.Services
                 if (!_wantPlaying) engine.Pause();
                 AnnounceStarted();
                 ExclusiveChanged?.Invoke();
+            };
+            engine.LinkChanged += () =>
+            {
+                if (ReferenceEquals(engine, _engine)) ExclusiveChanged?.Invoke();
             };
             engine.Finished += outcome =>
             {

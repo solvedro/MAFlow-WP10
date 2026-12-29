@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -331,6 +331,15 @@ namespace MAFlow.Views
         private void UpdateOutputBadge()
         {
             var slim = SlimPlayer.Instance;
+            if (_showOutput && slim.IsExclusive && slim.ExclusiveToLdac && slim.ExclusiveFormat.Length > 0)
+            {
+                // What the headphones get, as the LDAC engine reports it; until then, what is sent to it.
+                string sent = slim.ExclusiveFormat.Replace("LDAC \u00B7 ", "");
+                TvOutputBadge.Text = slim.ExclusiveLink.Length > 0
+                    ? slim.ExclusiveLink
+                    : "LDAC \u00B7 sending " + sent;
+                return;
+            }
             if (_showOutput && slim.IsExclusive && slim.ExclusiveFormat.Length > 0)
             {
                 // Exclusive output bypasses the mixer, so the device runs at the stream's format.
@@ -1661,8 +1670,8 @@ namespace MAFlow.Views
             {
                 var entries = Services.Audio.BluetoothDongle.Find();
                 TvLdacAdapter.Text = entries.Count == 0
-                    ? "ASUS USB-BT500 not seen yet: plug it in"
-                    : string.Join("\n", entries.Select(x => "ASUS USB-BT500: " + x.DriverText));
+                    ? "No adapter seen yet: plug in an ASUS USB-BT500 or a Broadcom BCM20702A0"
+                    : string.Join("\n", entries.Select(x => x.Name + ": " + x.DriverText));
                 BtnLdacWinUsb.IsEnabled = entries.Any(x => !x.OnWinUsb);
                 BtnLdacBluetooth.IsEnabled = entries.Any(x => x.OnWinUsb);
             }

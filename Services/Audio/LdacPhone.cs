@@ -27,6 +27,17 @@ namespace MAFlow.Services.Audio
         [DllImport(Dll)] private static extern void LdacRead(byte[] status, int statusSize, byte[] log, int logSize);
         [DllImport(Dll)] private static extern int LdacDevices(byte[] list, int size);
         [DllImport(Dll, CharSet = CharSet.Ansi)] private static extern void LdacConnect(string address);
+        [DllImport(Dll)] private static extern void LdacLink(out int rate, out int kbps);
+
+        /// <summary>What the headphones get now: LDAC sample rate (Hz) and bitrate (kbps); false when not streaming.</summary>
+        public static bool Link(out int rate, out int kbps)
+        {
+            rate = kbps = 0;
+            if (!_running) return false;
+            try { LdacLink(out rate, out kbps); }
+            catch (Exception) { }     // an engine from before 1.1.51 has no LdacLink
+            return rate > 0;
+        }
 
         /// <summary>A Bluetooth device the adapter saw while searching.</summary>
         public sealed class Device
